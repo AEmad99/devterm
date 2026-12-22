@@ -90,6 +90,7 @@ export async function prepareOpencodeLaunch(
         type: 'remote',
         url: bridge.url,
         enabled: true,
+        oauth: false,
         headers: {
           Authorization: `Bearer ${bridge.token}`
         }

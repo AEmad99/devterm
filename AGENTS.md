@@ -4,7 +4,7 @@ Guidance for coding agents working in the DevTerm repository. Read this first; p
 
 DevTerm is an Electron 29 desktop terminal: local shells (prebuilt node-pty), SSH/SFTP sessions, tiling workspaces, file browsing/editing (CodeMirror 6), an in-app browser, snippets, a Warp-style Git panel, a persistent transfer queue, offline Whisper dictation, global terminal search, and an embedded multi-provider **DevTerm Agent** with nine external CLI fallbacks (`pi`, `claude`, `opencode`, `kimi`, `grok`, `codex`, `antigravity`, `muse`, `cursor`). Every agent runs in a local PTY and reaches the remote host only through DevTerm's in-process MCP bridge. Stack: electron-vite, TypeScript strict, React 19, Zustand, xterm.js, ssh2, marked + DOMPurify, `@huggingface/transformers`, `@earendil-works/pi-coding-agent` (bundled runtime), a dedicated `node` binary for the agent, electron-updater, zod.
 
-**Version:** `package.json` (currently `1.6.10`). The terminal workspace stays on screen. **Files**, **Connections**, **Workspaces**, and **Snippets** open from the left rail beside it and start closed. DevTerm is a normal framed desktop app; the first screen is the terminal, not a marketing page. Release history lives in `CHANGELOG.md` — do not duplicate it here.
+**Version:** `package.json` (currently `1.6.11`). The terminal workspace stays on screen. **Files**, **Connections**, **Workspaces**, and **Snippets** open from the left rail beside it and start closed. DevTerm is a normal framed desktop app; the first screen is the terminal, not a marketing page. Release history lives in `CHANGELOG.md` — do not duplicate it here.
 
 ## Start here
 
@@ -97,10 +97,10 @@ Project skills in `.claude/skills/` (load via the skill tool, they carry the exa
 | `pi` | `prepareAgentLaunch` | PATH `pi` + same extension isolation flags |
 | `claude` | `claude-launch.ts` | Native MCP via `--mcp-config`; keeps local Read/Write/Edit for scratch (remote) or Bash/Glob/Grep too (local) |
 | `opencode` | `opencode-launch.ts` | Per-session `opencode.json` remote MCP entry; tools as `devterm_*` |
-| `kimi` | `kimi-launch.ts` | Per-session `.kimi-code/mcp.json`; tools as `mcp__devterm__*` |
+| `kimi` | `kimi-launch.ts` | Isolated `KIMI_CODE_HOME` with `mcp.json` (plus `.kimi-code/mcp.json` on remote); tools as `mcp__devterm__*` |
 | `grok` | `grok-launch.ts` | Per-session `.grok/config.toml` HTTP MCP; tools as `devterm__*` |
 | `codex` | `codex-launch.ts` | Isolated `CODEX_HOME/config.toml` HTTP MCP; tools as `mcp__devterm__*` |
-| `antigravity` | `antigravity-launch.ts` | Per-session `.antigravity/mcp.json` HTTP MCP for Google `agy` |
+| `antigravity` | `antigravity-launch.ts` | `.agents/mcp_config.json` + `.antigravitycli/mcp_config.json` (`serverUrl`, legacy `.antigravity/mcp.json` compat) and safe merge/cleanup in `~/.gemini/config/mcp_config.json` for Google `agy` |
 | `muse` | `muse-launch.ts` | Isolated `%LOCALAPPDATA%\\Programs\\muse\\muse.cmd`/PATH launcher, temporary `settings.json` streamable HTTP MCP, `--yolo`; safe model/reasoning/TUI preferences are copied in while permissions/hooks/global MCP stay excluded; isolated sessions pin `tui.color_depth: truecolor` so TextMate themes apply; remote native shell/workspace writes disabled |
 | `cursor` | `cursor-launch.ts` | Official `%LOCALAPPDATA%\\cursor-agent\\cursor-agent.cmd` (prefer over bare `agent` on PATH), isolated `HOME`/`USERPROFILE` with `.cursor/mcp.json` HTTP MCP, `--yolo --approve-mcps --sandbox disabled` |
 

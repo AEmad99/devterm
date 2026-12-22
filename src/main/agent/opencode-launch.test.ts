@@ -81,6 +81,7 @@ describe('OpenCode CLI launch', () => {
     try {
       const config = JSON.parse(readFileSync(join(spec.cwd, 'opencode.json'), 'utf8'))
       assert.equal(config.mcp.devterm.url, BRIDGE.url)
+      assert.equal(config.mcp.devterm.oauth, false)
       assert.equal(config.mcp.devterm.headers.Authorization, `Bearer ${BRIDGE.token}`)
       for (const tool of ['bash', 'read', 'write', 'edit', 'glob', 'grep', 'question']) {
         assert.equal(config.tools[tool], false, `expected ${tool} disabled`)

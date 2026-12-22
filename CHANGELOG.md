@@ -3,6 +3,15 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## 1.6.11 — 2026-12-22
+
+### Fixed
+
+- Antigravity (`agy`) now reliably discovers DevTerm's MCP bridge on both remote and native-local sessions: DevTerm writes `.agents/mcp_config.json` and `.antigravitycli/mcp_config.json` using the official `serverUrl` field (while preserving legacy `.antigravity/mcp.json` / `mcp.json` compatibility) and safely merges `mcpServers.devterm` into `~/.gemini/config/mcp_config.json` with URL-checked cleanup so Restricted Mode and operator-folder sessions both see `devterm` tools immediately without modifying malformed user configs or other servers.
+- Kimi Code CLI now isolates `KIMI_CODE_HOME` per session for both remote and native-local launches, copying user `config.toml`, `tui.toml`, and `credentials/` while excluding global `mcp.json`, so DevTerm's MCP server loads reliably without planting bearer tokens inside the project directory.
+- OpenCode remote MCP entries now set `oauth: false` so OpenCode connects directly with DevTerm's static Bearer token instead of attempting OAuth discovery against the local bridge.
+- DevTerm's in-process Streamable HTTP MCP bridge now returns `405 Method Not Allowed` (`allow: POST`) for sessionless `GET` probes, `404 Not Found` for unknown/expired session IDs (`GET`, `POST`, `DELETE`) so clients cleanly re-initialize, and normalizes missing/partial `POST` `Accept` headers to `application/json, text/event-stream` to avoid SDK `406 Not Acceptable` rejections.
+
 ## 1.6.10 — 2026-12-22
 
 ### Fixed

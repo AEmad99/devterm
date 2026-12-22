@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { homedir, tmpdir } from 'os'
-import { join, win32 } from 'path'
+import { dirname, join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
 import type { AgentEffort } from '@shared/types'
 import type { AgentLaunchExtras, AgentLaunchSpec } from './launch'
@@ -25,6 +25,121 @@ export function antigravityEffort(value: unknown): AgentEffort | undefined {
  * renderer's PTY injection.
  */
 export const ANTIGRAVITY_PROMPT_ARG_LIMIT = 12000
+
+/** Official user-level Antigravity CLI MCP config path (`~/.gemini/config/mcp_config.json`). */
+export function antigravityGlobalMcpConfigPath(home: string = homedir()): string {
+  return join(home, '.gemini', 'config', 'mcp_config.json')
+}
+
+/** Build the canonical Antigravity CLI (`agy`) Streamable HTTP MCP config entry. */
+export function buildAntigravityMcpConfig(bridge: BridgeInfo): {
+  mcpServers: {
+    devterm: {
+      serverUrl: string
+      headers: { Authorization: string }
+    }
+  }
+} {
+  return {
+    mcpServers: {
+      devterm: {
+        // Antigravity CLI documents `serverUrl` as the primary HTTP-transport
+        // field (older builds ignore `url` silently).
+        serverUrl: bridge.url,
+        headers: {
+          Authorization: `Bearer ${bridge.token}`
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Safely merge `mcpServers.devterm` into Antigravity's global `mcp_config.json`,
+ * preserving every other server entry verbatim. Returns an idempotent cleanup
+ * callback that restores/removes `devterm` only if it still points at this
+ * session's `bridge.url` (so closing an older pane cannot clobber a newer one).
+ *
+ * If an existing config file is malformed JSON, it is left untouched rather
+ * than overwritten.
+ */
+export function registerAntigravityGlobalMcp(configPath: string, bridge: BridgeInfo): () => void {
+  const existed = existsSync(configPath)
+  let root: Record<string, unknown> = {}
+  let hadPrevDevterm = false
+  let prevDevterm: unknown
+
+  if (existed) {
+    try {
+      const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return () => undefined
+      }
+      root = { ...(parsed as Record<string, unknown>) }
+    } catch {
+      // Never clobber an unreadable/malformed user config file.
+      return () => undefined
+    }
+  }
+
+  const prevServers =
+    root.mcpServers && typeof root.mcpServers === 'object' && !Array.isArray(root.mcpServers)
+      ? { ...(root.mcpServers as Record<string, unknown>) }
+      : {}
+  if (Object.prototype.hasOwnProperty.call(prevServers, 'devterm')) {
+    hadPrevDevterm = true
+    prevDevterm = prevServers.devterm
+  }
+
+  const entry = buildAntigravityMcpConfig(bridge).mcpServers.devterm
+  prevServers.devterm = entry
+  root.mcpServers = prevServers
+
+  try {
+    mkdirSync(dirname(configPath), { recursive: true })
+    writeFileSync(configPath, JSON.stringify(root, null, 2), { mode: 0o600 })
+  } catch {
+    return () => undefined
+  }
+
+  let cleaned = false
+  return () => {
+    if (cleaned) return
+    cleaned = true
+    try {
+      if (!existsSync(configPath)) return
+      const current = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>
+      if (!current || typeof current !== 'object' || Array.isArray(current)) return
+      const servers =
+        current.mcpServers &&
+        typeof current.mcpServers === 'object' &&
+        !Array.isArray(current.mcpServers)
+          ? { ...(current.mcpServers as Record<string, unknown>) }
+          : undefined
+      if (!servers) return
+      const liveEntry = servers.devterm as { serverUrl?: unknown } | undefined
+      if (!liveEntry || liveEntry.serverUrl !== bridge.url) return
+
+      if (hadPrevDevterm) {
+        servers.devterm = prevDevterm
+      } else {
+        delete servers.devterm
+      }
+
+      if (!existed && Object.keys(servers).length === 0) {
+        const nextKeys = Object.keys(current).filter((k) => k !== 'mcpServers')
+        if (nextKeys.length === 0) {
+          rmSync(configPath, { force: true })
+          return
+        }
+      }
+      current.mcpServers = servers
+      writeFileSync(configPath, JSON.stringify(current, null, 2), { mode: 0o600 })
+    } catch {
+      /* best-effort cleanup */
+    }
+  }
+}
 
 /**
  * Candidate install paths for Google Antigravity CLI (`agy` / `antigravity`).
@@ -80,17 +195,22 @@ export async function resolveAntigravityBin(): Promise<string> {
 
 /**
  * Prepare a per-session working directory containing an `AGENTS.md` briefing
- * and `.antigravity/mcp.json` / `mcp.json` files wiring the in-process MCP bridge.
- * Returns the spawn spec for interactive `agy` / `antigravity`.
+ * and Antigravity MCP config files wiring the in-process MCP bridge.
  *
- * Remote: cwd is the overlay, so those files are discovered. Native local: cwd
- * is the operator folder and the overlay MCP files are not on the walk — same
- * class of bug Grok had before GROK_HOME isolation. Tokens stay in the overlay.
+ * Official Antigravity CLI (`agy`) reads:
+ * - Global: `~/.gemini/config/mcp_config.json` (used even in Restricted Mode)
+ * - Workspace: `<workspace>/.agents/mcp_config.json` (and legacy `.antigravitycli/mcp_config.json`)
+ * with `serverUrl` for Streamable HTTP servers.
+ *
+ * Both remote (temp overlay cwd) and native local (operator folder cwd) register
+ * `mcpServers.devterm` into the global config with URL-checked cleanup so `agy`
+ * always discovers the bridge immediately without modifying the operator's repo.
  */
 export async function prepareAntigravityLaunch(
   hostContextMd: string,
   bridge: BridgeInfo,
-  extras?: AgentLaunchExtras
+  extras?: AgentLaunchExtras,
+  options?: { globalConfigPath?: string | null }
 ): Promise<AgentLaunchSpec> {
   const overlay = mkdtempSync(join(tmpdir(), 'devterm-antigravity-'))
   if (!extras?.nativeLocal) {
@@ -99,27 +219,46 @@ export async function prepareAntigravityLaunch(
     writeFileSync(join(overlay, 'DEVTERM.md'), extras.appendSystemPrompt, { mode: 0o600 })
   }
 
-  const mcpConfig = {
-    mcpServers: {
-      devterm: {
-        url: bridge.url,
-        headers: {
-          Authorization: `Bearer ${bridge.token}`
+  // Official schema using `serverUrl`.
+  const officialJson = JSON.stringify(buildAntigravityMcpConfig(bridge), null, 2)
+  const agentsDir = join(overlay, '.agents')
+  mkdirSync(agentsDir, { recursive: true })
+  writeFileSync(join(agentsDir, 'mcp_config.json'), officialJson, { mode: 0o600 })
+
+  const legacyCliDir = join(overlay, '.antigravitycli')
+  mkdirSync(legacyCliDir, { recursive: true })
+  writeFileSync(join(legacyCliDir, 'mcp_config.json'), officialJson, { mode: 0o600 })
+
+  // Keep legacy overlay paths with both `serverUrl` and `url` for older builds.
+  const compatJson = JSON.stringify(
+    {
+      mcpServers: {
+        devterm: {
+          serverUrl: bridge.url,
+          url: bridge.url,
+          headers: {
+            Authorization: `Bearer ${bridge.token}`
+          }
         }
       }
-    }
-  }
-
-  const jsonContent = JSON.stringify(mcpConfig, null, 2)
+    },
+    null,
+    2
+  )
   const antiDir = join(overlay, '.antigravity')
   mkdirSync(antiDir, { recursive: true })
-  writeFileSync(join(antiDir, 'mcp.json'), jsonContent, { mode: 0o600 })
+  writeFileSync(join(antiDir, 'mcp.json'), compatJson, { mode: 0o600 })
+  writeFileSync(join(overlay, 'mcp.json'), compatJson, { mode: 0o600 })
 
-  const geminiDir = join(overlay, '.gemini', 'antigravity-cli')
-  mkdirSync(geminiDir, { recursive: true })
-  writeFileSync(join(geminiDir, 'mcp.json'), jsonContent, { mode: 0o600 })
-
-  writeFileSync(join(overlay, 'mcp.json'), jsonContent, { mode: 0o600 })
+  // Register globally so both native-local sessions (cwd = operator folder) and
+  // untrusted temp remote overlays see `devterm` immediately.
+  const globalConfigPath =
+    options?.globalConfigPath === null
+      ? undefined
+      : (options?.globalConfigPath ?? antigravityGlobalMcpConfigPath())
+  const cleanupGlobal = globalConfigPath
+    ? registerAntigravityGlobalMcp(globalConfigPath, bridge)
+    : () => undefined
 
   // A positional prompt starts an INTERACTIVE session with that initial input
   // (only `-p`/`--prompt` is headless) — so the handoff task travels on argv.
@@ -148,6 +287,7 @@ export async function prepareAntigravityLaunch(
     env: {},
     promptDelivered,
     cleanup: () => {
+      cleanupGlobal()
       try {
         rmSync(overlay, { recursive: true, force: true })
       } catch {

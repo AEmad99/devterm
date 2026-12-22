@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import {
   ANTIGRAVITY_PROMPT_ARG_LIMIT,
   antigravityEffort,
   prepareAntigravityLaunch,
+  registerAntigravityGlobalMcp,
   resolveAntigravityBin
 } from './antigravity-launch'
 
@@ -15,26 +17,124 @@ describe('Antigravity CLI launch', () => {
     assert.ok(typeof bin === 'string' && bin.length > 0)
   })
 
-  it('prepares per-session working directory and MCP config files', async () => {
-    const spec = await prepareAntigravityLaunch('host briefing', {
-      url: 'http://127.0.0.1:12345/mcp',
-      token: 'test-token',
-      port: 12345
-    })
+  it('prepares per-session official mcp_config.json with serverUrl and legacy compat files', async () => {
+    const spec = await prepareAntigravityLaunch(
+      'host briefing',
+      {
+        url: 'http://127.0.0.1:12345/mcp',
+        token: 'test-token',
+        port: 12345
+      },
+      undefined,
+      { globalConfigPath: null }
+    )
     try {
       assert.ok(existsSync(join(spec.cwd, 'AGENTS.md')))
+      assert.ok(existsSync(join(spec.cwd, '.agents', 'mcp_config.json')))
+      assert.ok(existsSync(join(spec.cwd, '.antigravitycli', 'mcp_config.json')))
       assert.ok(existsSync(join(spec.cwd, '.antigravity', 'mcp.json')))
       assert.ok(existsSync(join(spec.cwd, 'mcp.json')))
 
       const agentsMd = readFileSync(join(spec.cwd, 'AGENTS.md'), 'utf8')
       assert.match(agentsMd, /host briefing/)
 
+      const official = JSON.parse(
+        readFileSync(join(spec.cwd, '.agents', 'mcp_config.json'), 'utf8')
+      )
+      assert.equal(official.mcpServers.devterm.serverUrl, 'http://127.0.0.1:12345/mcp')
+      assert.equal(official.mcpServers.devterm.headers.Authorization, 'Bearer test-token')
+      assert.equal(official.mcpServers.devterm.url, undefined)
+
       const mcpJson = JSON.parse(readFileSync(join(spec.cwd, 'mcp.json'), 'utf8'))
+      assert.equal(mcpJson.mcpServers.devterm.serverUrl, 'http://127.0.0.1:12345/mcp')
       assert.equal(mcpJson.mcpServers.devterm.url, 'http://127.0.0.1:12345/mcp')
       assert.equal(mcpJson.mcpServers.devterm.headers.Authorization, 'Bearer test-token')
     } finally {
       spec.cleanup()
       assert.equal(existsSync(spec.cwd), false)
+    }
+  })
+
+  it('merges into global mcp_config.json safely and cleans up without clobbering newer sessions', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'devterm-agy-global-'))
+    const configPath = join(dir, '.gemini', 'config', 'mcp_config.json')
+    try {
+      // 1. Creates file cleanly and removes it on cleanup when no other servers exist.
+      const cleanNew = registerAntigravityGlobalMcp(configPath, {
+        url: 'http://127.0.0.1:11111/mcp',
+        token: 'tok-1',
+        port: 11111
+      })
+      assert.equal(
+        JSON.parse(readFileSync(configPath, 'utf8')).mcpServers.devterm.serverUrl,
+        'http://127.0.0.1:11111/mcp'
+      )
+      cleanNew()
+      assert.equal(existsSync(configPath), false)
+
+      // 2. Preserves existing servers and avoids clobbering a newer devterm session.
+      const cleanFirst = registerAntigravityGlobalMcp(configPath, {
+        url: 'http://127.0.0.1:22222/mcp',
+        token: 'tok-a',
+        port: 22222
+      })
+      const withUser = JSON.parse(readFileSync(configPath, 'utf8'))
+      withUser.mcpServers.other = { serverUrl: 'https://example.com/mcp' }
+      writeFileSync(configPath, JSON.stringify(withUser, null, 2))
+
+      const cleanSecond = registerAntigravityGlobalMcp(configPath, {
+        url: 'http://127.0.0.1:33333/mcp',
+        token: 'tok-b',
+        port: 33333
+      })
+      cleanFirst() // Must not remove session 2's entry.
+      assert.equal(
+        JSON.parse(readFileSync(configPath, 'utf8')).mcpServers.devterm.serverUrl,
+        'http://127.0.0.1:33333/mcp'
+      )
+      cleanSecond()
+      const afterSecond = JSON.parse(readFileSync(configPath, 'utf8'))
+      assert.deepEqual(afterSecond.mcpServers.other, { serverUrl: 'https://example.com/mcp' })
+      // Restores prior entry (session 1) safely.
+      assert.equal(afterSecond.mcpServers.devterm.serverUrl, 'http://127.0.0.1:22222/mcp')
+
+      // 3. Leaves malformed JSON untouched.
+      writeFileSync(configPath, '{not valid json')
+      const cleanBad = registerAntigravityGlobalMcp(configPath, {
+        url: 'http://127.0.0.1:44444/mcp',
+        token: 'tok-bad',
+        port: 44444
+      })
+      cleanBad()
+      assert.equal(readFileSync(configPath, 'utf8'), '{not valid json')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('registers native local sessions in global mcp_config.json while keeping operator cwd', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'devterm-agy-local-'))
+    const configPath = join(dir, 'mcp_config.json')
+    const spec = await prepareAntigravityLaunch(
+      '',
+      {
+        url: 'http://127.0.0.1:55555/mcp',
+        token: 'local-token',
+        port: 55555
+      },
+      { nativeLocal: true, spawnCwd: dir },
+      { globalConfigPath: configPath }
+    )
+    try {
+      assert.equal(spec.cwd, dir)
+      assert.equal(existsSync(join(dir, 'AGENTS.md')), false)
+      const cfg = JSON.parse(readFileSync(configPath, 'utf8'))
+      assert.equal(cfg.mcpServers.devterm.serverUrl, 'http://127.0.0.1:55555/mcp')
+      assert.equal(cfg.mcpServers.devterm.headers.Authorization, 'Bearer local-token')
+    } finally {
+      spec.cleanup()
+      assert.equal(existsSync(configPath), false)
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 
@@ -59,7 +159,8 @@ describe('Antigravity CLI launch', () => {
         model: 'Gemini 3.5 Flash (Low)',
         effort: 'max',
         initialPrompt: 'implement the plan'
-      }
+      },
+      { globalConfigPath: null }
     )
     try {
       assert.equal(spec.args[spec.args.indexOf('--model') + 1], 'Gemini 3.5 Flash (Low)')
@@ -82,7 +183,8 @@ describe('Antigravity CLI launch', () => {
         token: 'test-token',
         port: 12345
       },
-      { initialPrompt: huge }
+      { initialPrompt: huge },
+      { globalConfigPath: null }
     )
     try {
       assert.equal(spec.args.includes(huge), false)

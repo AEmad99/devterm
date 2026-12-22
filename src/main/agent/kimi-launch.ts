@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs'
+import { copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs'
 import { homedir, tmpdir } from 'os'
 import { join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
@@ -48,19 +48,39 @@ export async function resolveKimiBin(): Promise<string> {
 }
 
 /**
- * Prepare a per-session working directory containing an `AGENTS.md` briefing
- * and a `.kimi-code/mcp.json` that wires the in-process MCP bridge as an HTTP
- * server, and return the spawn spec for interactive `kimi` scoped to the bridge
- * tools. NEVER non-interactive / `--prompt` mode.
+ * Copy the user's Kimi Code config and OAuth credentials into an isolated
+ * `KIMI_CODE_HOME`, intentionally excluding the user's global `mcp.json`.
+ */
+export function copyUserKimiState(srcHome: string, destHome: string): void {
+  for (const file of ['config.toml', 'tui.toml']) {
+    const src = join(srcHome, file)
+    if (!existsSync(src)) continue
+    try {
+      copyFileSync(src, join(destHome, file))
+    } catch {
+      /* user can reconfigure inside the pane */
+    }
+  }
+  const srcCreds = join(srcHome, 'credentials')
+  if (existsSync(srcCreds)) {
+    try {
+      cpSync(srcCreds, join(destHome, 'credentials'), { recursive: true, force: true })
+    } catch {
+      /* operator can still /login inside the pane */
+    }
+  }
+}
+
+/**
+ * Prepare an isolated `KIMI_CODE_HOME` with `mcp.json` pointing at the
+ * in-process MCP bridge (HTTP transport, bearer header), and return the spawn
+ * spec for interactive `kimi`. NEVER non-interactive / `--prompt` mode.
  *
- * Kimi Code CLI auto-discovers project-level MCP servers from
- * `.kimi-code/mcp.json` in the working directory, and auto-loads `AGENTS.md`
- * from the project hierarchy. Remote launches use the temp dir as cwd so Kimi
- * picks up that isolated file. Native local still writes the file in the
- * overlay (never the operator tree — it holds a bearer token) and runs with
- * cwd = the project; without a Kimi equivalent of GROK_HOME, browser MCP may
- * not load until Kimi grows a config-dir flag. Kimi does not support a
- * `--mcp-config-file` flag.
+ * Kimi Code CLI honors `KIMI_CODE_HOME` for its data root (`config.toml`,
+ * `credentials/`, and user-level `mcp.json`). Isolating it ensures DevTerm MCP
+ * loads on BOTH remote and native-local sessions (where cwd is the operator's
+ * folder, not the temp overlay) without planting a bearer token in the project
+ * tree or leaking the operator's global MCP servers.
  */
 export async function prepareKimiLaunch(
   hostContextMd: string,
@@ -68,6 +88,12 @@ export async function prepareKimiLaunch(
   extras?: AgentLaunchExtras
 ): Promise<AgentLaunchSpec> {
   const overlay = mkdtempSync(join(tmpdir(), 'devterm-kimi-'))
+  const kimiHome = join(overlay, 'kimi-home')
+  mkdirSync(kimiHome, { recursive: true, mode: 0o700 })
+
+  const userKimiHome = process.env.KIMI_CODE_HOME?.trim() || join(homedir(), '.kimi-code')
+  copyUserKimiState(userKimiHome, kimiHome)
+
   if (!extras?.nativeLocal) {
     writeFileSync(join(overlay, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
   } else if (extras.appendSystemPrompt) {
@@ -84,9 +110,15 @@ export async function prepareKimiLaunch(
       }
     }
   }
-  const kimiCodeDir = join(overlay, '.kimi-code')
-  mkdirSync(kimiCodeDir, { recursive: true })
-  writeFileSync(join(kimiCodeDir, 'mcp.json'), JSON.stringify(mcpConfig, null, 2), { mode: 0o600 })
+  const mcpJson = JSON.stringify(mcpConfig, null, 2)
+  writeFileSync(join(kimiHome, 'mcp.json'), mcpJson, { mode: 0o600 })
+
+  // On remote (cwd = overlay), also plant project-level .kimi-code/mcp.json.
+  if (!extras?.nativeLocal) {
+    const kimiCodeDir = join(overlay, '.kimi-code')
+    mkdirSync(kimiCodeDir, { recursive: true })
+    writeFileSync(join(kimiCodeDir, 'mcp.json'), mcpJson, { mode: 0o600 })
+  }
 
   // `-m` selects a model alias for this launch and keeps the interactive TUI.
   // `-p` would switch to non-interactive print mode, so the handoff prompt is
@@ -99,7 +131,9 @@ export async function prepareKimiLaunch(
     bin: await resolveKimiBin(),
     args,
     cwd: extras?.spawnCwd || overlay,
-    env: {},
+    env: {
+      KIMI_CODE_HOME: kimiHome
+    },
     cleanup: () => {
       try {
         rmSync(overlay, { recursive: true, force: true })

@@ -249,9 +249,17 @@ export class McpBridge {
 
     // Standalone SSE stream: the client must already own a session.
     if (req.method === 'GET') {
-      const transport = sessionId ? this.transports.get(sessionId) : undefined
+      if (!sessionId) {
+        // Per MCP Streamable HTTP spec: 405 tells probing clients to use POST.
+        res
+          .writeHead(405, { allow: 'POST', 'content-type': 'text/plain' })
+          .end('method not allowed')
+        return
+      }
+      const transport = this.transports.get(sessionId)
       if (!transport) {
-        res.writeHead(400, { 'content-type': 'text/plain' }).end('missing or invalid session')
+        // Per MCP Streamable HTTP spec: 404 tells clients to re-initialize.
+        res.writeHead(404, { 'content-type': 'text/plain' }).end('session not found')
         return
       }
       this.activeStreams += 1
@@ -269,7 +277,8 @@ export class McpBridge {
         await transport.handleRequest(req, res)
       } catch (err) {
         this.emit('error', err instanceof Error ? err.message : String(err))
-        if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain' }).end('bridge error')
+        if (!res.headersSent)
+          res.writeHead(500, { 'content-type': 'text/plain' }).end('bridge error')
         console.error('[mcp] handleRequest error:', err)
       }
       return
@@ -278,14 +287,15 @@ export class McpBridge {
     if (req.method === 'DELETE') {
       const transport = sessionId ? this.transports.get(sessionId) : undefined
       if (!transport) {
-        res.writeHead(400, { 'content-type': 'text/plain' }).end('missing or invalid session')
+        res.writeHead(404, { 'content-type': 'text/plain' }).end('session not found')
         return
       }
       try {
         await transport.handleRequest(req, res)
       } catch (err) {
         this.emit('error', err instanceof Error ? err.message : String(err))
-        if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain' }).end('bridge error')
+        if (!res.headersSent)
+          res.writeHead(500, { 'content-type': 'text/plain' }).end('bridge error')
       }
       return
     }
@@ -293,6 +303,14 @@ export class McpBridge {
     if (req.method !== 'POST') {
       res.writeHead(405, { 'content-type': 'text/plain' }).end('method not allowed')
       return
+    }
+
+    // Some MCP CLI clients send `Accept: application/json` (or `*/*`) on POST.
+    // The SDK rejects anything missing either media type with 406 even when
+    // `enableJsonResponse: true` only ever replies with JSON.
+    const accept = firstHeader(req.headers['accept']) ?? ''
+    if (!accept.includes('application/json') || !accept.includes('text/event-stream')) {
+      req.headers['accept'] = 'application/json, text/event-stream'
     }
 
     // Read the JSON-RPC body up front so we can tell an `initialize` (which
@@ -306,9 +324,12 @@ export class McpBridge {
 
     let transport = sessionId ? this.transports.get(sessionId) : undefined
     if (!transport) {
-      if (sessionId || !isInitializeRequest(body)) {
-        // Unknown session (the bridge was restarted) or a non-initialize
-        // request with no session id. A well-behaved client re-initializes.
+      if (sessionId) {
+        // Unknown/expired session: 404 instructs clients to re-initialize.
+        res.writeHead(404, { 'content-type': 'text/plain' }).end('session not found')
+        return
+      }
+      if (!isInitializeRequest(body)) {
         res.writeHead(400, { 'content-type': 'text/plain' }).end('missing or invalid session')
         return
       }
@@ -354,7 +375,8 @@ export class McpBridge {
           /* already closed */
         }
         this.emit('error', err instanceof Error ? err.message : String(err))
-        if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain' }).end('bridge error')
+        if (!res.headersSent)
+          res.writeHead(500, { 'content-type': 'text/plain' }).end('bridge error')
         return
       }
       transport = created
