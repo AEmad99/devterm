@@ -1,0 +1,71 @@
+name: Release Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to build and upload (e.g. v1.6.10)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-win:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies (--ignore-scripts)
+        run: npm install --ignore-scripts
+
+      - name: Set up Electron, prebuilt node-pty, ORT wasm, and bundled Node runtime
+        run: npm run setup
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build Windows installer
+        run: npm run build:win
+
+      - name: Prepare release notes and publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          $version = $env:TAG -replace '^v', ''
+          $assets = @(
+            Get-Item "dist/DevTerm-$version-setup.exe"
+            Get-Item "dist/DevTerm-$version-setup.exe.blockmap"
+            Get-Item "dist/latest.yml"
+          ) | ForEach-Object { $_.FullName }
+
+          $changelog = Get-Content -Raw "CHANGELOG.md"
+          $pattern = "(?ms)^## $([regex]::Escape($version))\b[^\r\n]*\r?\n(.*?)(?=^## |\z)"
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          if ($changelog -match $pattern) {
+            Set-Content -Path $notesFile -Value $Matches[1].Trim() -Encoding UTF8
+          } else {
+            Set-Content -Path $notesFile -Value "Release $env:TAG" -Encoding UTF8
+          }
+
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG @assets --clobber
+            gh release edit $env:TAG --title $version --notes-file $notesFile --latest
+          } else {
+            gh release create $env:TAG @assets --title $version --notes-file $notesFile --latest
+          }

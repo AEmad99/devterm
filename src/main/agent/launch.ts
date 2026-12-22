@@ -11,7 +11,7 @@ import {
   writeFileSync
 } from 'fs'
 import { homedir, tmpdir } from 'os'
-import { dirname, join, sep } from 'path'
+import { dirname, join, sep, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
 import type {
   AgentCapabilities,
@@ -23,6 +23,14 @@ import type {
 import { buildAgentsMd } from './context'
 import { PI_EXTENSION_SOURCE } from './extension'
 import { listPersonalMarkdownSkills, skillDigest } from './personal-skills'
+import {
+  commonPosixBinDirs,
+  commonWindowsBinDirs,
+  posixCandidates,
+  resolveAgentCli,
+  resolveCached,
+  windowsCandidates
+} from './resolve-cli'
 
 /** Extra spawn behavior. Remote launches omit `nativeLocal` (temp cwd, MCP host tools). */
 export interface AgentLaunchExtras {
@@ -49,71 +57,26 @@ export interface AgentLaunchExtras {
 }
 
 const execFileAsync = promisify(execFile)
-const binCache = new Map<string, string>()
 
-async function resolveOnWindows(name: string): Promise<string | undefined> {
-  // npm creates a bare `pi` shim next to a `pi.cmd` shim for global packages
-  // on Windows. The bare shim is often a POSIX shell script (intended for
-  // git-bash / MSYS / WSL); CreateProcessW can't run it, which surfaces as
-  // error 193 (ERROR_BAD_EXE_FORMAT) from node-pty. The `.cmd` / `.bat` /
-  // `.exe` shim is a real Windows batch/PE file that resolves the same
-  // entry point via node, so prefer those. Fall back to the first match only
-  // if no Windows shim exists; if the install only has the POSIX shim the user
-  // will see a clear error 193 and can fix it.
-  try {
-    const { stdout } = await execFileAsync('where', [name], { encoding: 'utf8' })
-    const out = stdout
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean)
-    const winShim = out.find(
-      (p) =>
-        p.toLowerCase().endsWith('.cmd') ||
-        p.toLowerCase().endsWith('.bat') ||
-        p.toLowerCase().endsWith('.exe')
-    )
-    return winShim || out[0]
-  } catch {
-    return undefined
-  }
-}
+export { resolveCached }
 
-async function resolveOnPosix(name: string): Promise<string | undefined> {
-  // `command` is a shell builtin — execFile('command', ...) always throws
-  // (ENOENT), so resolution used to fall through to the bare-name fallback
-  // every time. Run it through `sh` instead.
-  try {
-    const { stdout } = await execFileAsync('sh', ['-c', 'command -v "$1"', 'sh', name], {
-      encoding: 'utf8'
-    })
-    const out = stdout.split(/\r?\n/).find((l) => l.trim())
-    return out?.trim()
-  } catch {
-    return undefined
-  }
-}
-
-export async function resolveCached(
-  name: string,
-  winFallback: string,
-  posixFallback: string
-): Promise<string> {
-  const cached = binCache.get(name)
-  if (cached) return cached
-  const resolved =
-    process.platform === 'win32' ? await resolveOnWindows(name) : await resolveOnPosix(name)
-  // Only cache a genuinely resolved path. Caching the bare-name fallback
-  // meant a CLI installed later wasn't found until an app restart.
-  if (resolved) {
-    binCache.set(name, resolved)
-    return resolved
-  }
-  return process.platform === 'win32' ? winFallback : posixFallback
-}
-
-/** Resolve the interactive `pi` binary on PATH. Falls back to the bare name. */
+/** Resolve the interactive `pi` binary across standard install dirs, PATH, and OS PATH. */
 export async function resolvePiBin(): Promise<string> {
-  return resolveCached('pi', 'pi.cmd', 'pi')
+  const home = homedir()
+  const candidates =
+    process.platform === 'win32'
+      ? windowsCandidates(
+          [win32.join(home, '.pi', 'bin'), ...commonWindowsBinDirs(process.env, home)],
+          ['pi']
+        )
+      : posixCandidates([join(home, '.pi', 'bin'), ...commonPosixBinDirs()], ['pi'])
+  return resolveAgentCli({
+    cacheKey: 'pi',
+    names: ['pi'],
+    candidates,
+    winFallback: 'pi.cmd',
+    posixFallback: 'pi'
+  })
 }
 
 /**

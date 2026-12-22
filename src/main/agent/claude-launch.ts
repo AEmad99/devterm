@@ -1,21 +1,47 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
-import { tmpdir } from 'os'
-import { join } from 'path'
+import { homedir, tmpdir } from 'os'
+import { join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
-import { resolveCached } from './launch'
 import type { AgentLaunchExtras, AgentLaunchSpec } from './launch'
+import {
+  commonPosixBinDirs,
+  commonWindowsBinDirs,
+  posixCandidates,
+  resolveAgentCli,
+  windowsCandidates
+} from './resolve-cli'
 import { buildClaudeMd } from './context'
 
 /**
  * Resolve the interactive `claude` binary. Never invoked with -p / SDK mode.
  *
- * Same Windows quirk as the pi / opencode resolvers: npm writes a POSIX-shell
- * `claude` shim alongside the Windows `.cmd` shim, and CreateProcessW can't
- * run the POSIX one (error 193). Prefer the `.cmd` / `.bat` / `.exe` shim on
- * Windows so node-pty can actually launch it.
+ * Checks official native install locations (`%USERPROFILE%\.local\bin\claude.exe`
+ * on Windows, `~/.local/bin/claude` on POSIX), legacy `~/.claude/local`,
+ * common package-manager dirs, current PATH, and refreshed OS PATH.
  */
 export async function resolveClaudeBin(): Promise<string> {
-  return resolveCached('claude', 'claude.cmd', 'claude')
+  const home = homedir()
+  const candidates =
+    process.platform === 'win32'
+      ? windowsCandidates(
+          [
+            win32.join(home, '.local', 'bin'),
+            win32.join(home, '.claude', 'local'),
+            ...commonWindowsBinDirs(process.env, home)
+          ],
+          ['claude']
+        )
+      : posixCandidates(
+          [join(home, '.local', 'bin'), join(home, '.claude', 'local'), ...commonPosixBinDirs()],
+          ['claude']
+        )
+  return resolveAgentCli({
+    cacheKey: 'claude',
+    names: ['claude'],
+    candidates,
+    winFallback: 'claude.exe',
+    posixFallback: 'claude'
+  })
 }
 
 /**

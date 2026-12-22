@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -68,5 +68,26 @@ describe('codex launch', () => {
     assert.equal(codexReasoningEffort('low'), 'low')
     assert.equal(codexReasoningEffort('max'), 'xhigh')
     assert.equal(codexReasoningEffort('unsupported'), undefined)
+  })
+
+  it('copies auth.json from custom CODEX_HOME when present', () => {
+    const customHome = mkdtempSync(join(tmpdir(), 'devterm-codex-custom-home-'))
+    const prev = process.env.CODEX_HOME
+    process.env.CODEX_HOME = customHome
+    let spec: ReturnType<typeof prepareCodexLaunch> | undefined
+    try {
+      const authPath = join(customHome, 'auth.json')
+      writeFileSync(authPath, '{"token":"custom"}')
+      spec = prepareCodexLaunch('briefing', bridge)
+      assert.equal(
+        readFileSync(join(spec.env.CODEX_HOME, 'auth.json'), 'utf8'),
+        '{"token":"custom"}'
+      )
+    } finally {
+      spec?.cleanup()
+      if (prev === undefined) delete process.env.CODEX_HOME
+      else process.env.CODEX_HOME = prev
+      rmSync(customHome, { recursive: true, force: true })
+    }
   })
 })

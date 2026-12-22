@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   assertAgentBinAvailable,
+  assertAgentBinPath,
   isBinPath,
   normalizeHandoffModel,
   resolveAgentBin
@@ -75,5 +76,17 @@ describe('agent handoff binary pre-check', () => {
       return
     }
     // Kimi is installed here — the pre-check correctly passed.
+  })
+
+  it('rejects bare fallbacks and missing paths with operator-facing agy guidance', () => {
+    assert.equal(assertAgentBinPath('devterm', 'anything'), 'anything')
+    assert.throws(
+      () => assertAgentBinPath('antigravity', 'agy.exe'),
+      /Antigravity CLI \(`agy`\) is not installed or could not be found/
+    )
+    assert.throws(
+      () => assertAgentBinPath('antigravity', '/definitely/missing/agy'),
+      /Antigravity CLI \(`agy`\) was not found at/
+    )
   })
 })

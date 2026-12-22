@@ -9,6 +9,7 @@ import { resolveCodexBin } from './codex-launch'
 import { resolveAntigravityBin } from './antigravity-launch'
 import { resolveMuseBin } from './muse-launch'
 import { resolveCursorBin } from './cursor-launch'
+import { agentCliCommand } from './resolve-cli'
 
 function agentBinLabel(kind: AgentKind): string {
   switch (kind) {
@@ -105,6 +106,37 @@ export function normalizeHandoffModel(
 function isOpencodeModelRef(model: string): boolean {
   // provider/model, no whitespace: exactly what `opencode --model` documents.
   return model.includes('/') && !/\s/.test(model)
+}
+
+/**
+ * Validate a resolved binary path right before spawning a direct operator agent
+ * pane (`agent:open`). Fails with a clear, actionable message instead of
+ * letting node-pty throw an opaque `Error: File not found: ` (empty path).
+ */
+export function assertAgentBinPath(kind: AgentKind, resolvedBin: string): string {
+  if (kind === 'devterm') return resolvedBin
+  const label = agentBinLabel(kind)
+  const cli = agentCliCommand(kind)
+  const bin = resolvedBin?.trim() ?? ''
+  if (!bin || !isBinPath(bin)) {
+    throw new Error(
+      `The ${label} CLI (\`${cli}\`) is not installed or could not be found on PATH or in standard install locations. ` +
+        `Install it or add its directory to PATH, then click Restart.`
+    )
+  }
+  let isFile = false
+  try {
+    isFile = statSync(bin).isFile()
+  } catch {
+    // not stat-able — isFile stays false
+  }
+  if (!isFile) {
+    throw new Error(
+      `The ${label} CLI (\`${cli}\`) was not found at \`${bin}\`. ` +
+        `Repair the install or update PATH, then click Restart.`
+    )
+  }
+  return bin
 }
 
 /**

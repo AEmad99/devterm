@@ -7,13 +7,18 @@ import {
   rmSync,
   writeFileSync
 } from 'fs'
-import { execSync } from 'child_process'
 import { homedir, tmpdir } from 'os'
-import { join } from 'path'
+import { join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
 import type { AgentEffort } from '@shared/types'
 import type { AgentLaunchExtras, AgentLaunchSpec } from './launch'
-import { resolveCached } from './launch'
+import {
+  commonPosixBinDirs,
+  commonWindowsBinDirs,
+  posixCandidates,
+  resolveAgentCli,
+  windowsCandidates
+} from './resolve-cli'
 import { buildMuseMd } from './context'
 
 /**
@@ -35,41 +40,29 @@ export const MUSE_PROMPT_ARG_LIMIT = 12000
 /**
  * Resolve Meta's interactive Muse Code launcher.
  *
- * The Windows installer used on this machine is a per-user launcher at
- * `%LOCALAPPDATA%\\Programs\\muse\\muse.cmd`; it is not registered in App Paths.
- * PATH resolution remains the fallback for custom installs and non-Windows
- * environments.
+ * Checks `%LOCALAPPDATA%\Programs\muse\` on Windows, common user/npm/brew bin
+ * dirs, current PATH, and refreshed OS PATH (Windows registry / POSIX login shell).
  */
 export async function resolveMuseBin(): Promise<string> {
-  if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA
-    if (localAppData) {
-      for (const name of ['muse.cmd', 'muse.exe']) {
-        const installed = join(localAppData, 'Programs', 'muse', name)
-        if (existsSync(installed)) return installed
-      }
-    }
-
-    try {
-      const out = execSync('where muse', { encoding: 'utf8' })
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-      const winShim = out.find(
-        (path) =>
-          path.toLowerCase().endsWith('.cmd') ||
-          path.toLowerCase().endsWith('.bat') ||
-          path.toLowerCase().endsWith('.exe')
-      )
-      if (winShim) return winShim
-      if (out[0]) return out[0]
-    } catch {
-      /* Muse is not on PATH; use the standard Windows fallback below. */
-    }
-    return resolveCached('muse', 'muse.cmd', 'muse')
-  }
-
-  return resolveCached('muse', 'muse.cmd', 'muse')
+  const home = homedir()
+  const localAppData = process.env.LOCALAPPDATA?.trim() || win32.join(home, 'AppData', 'Local')
+  const candidates =
+    process.platform === 'win32'
+      ? windowsCandidates(
+          [
+            win32.join(localAppData, 'Programs', 'muse'),
+            ...commonWindowsBinDirs(process.env, home)
+          ],
+          ['muse']
+        )
+      : posixCandidates(commonPosixBinDirs(process.env, home), ['muse'])
+  return resolveAgentCli({
+    cacheKey: 'muse',
+    names: ['muse'],
+    candidates,
+    winFallback: 'muse.cmd',
+    posixFallback: 'muse'
+  })
 }
 
 function museConfigHomes(): string[] {
@@ -81,9 +74,13 @@ function museConfigHomes(): string[] {
 }
 
 function copyMuseAuth(destConfigHome: string): string | undefined {
-  const source = museConfigHomes()
-    .map((configHome) => join(configHome, 'muse', 'auth.json'))
-    .find((path) => existsSync(path))
+  const explicit = process.env.MUSE_AUTH_PATH?.trim()
+  const source =
+    explicit && existsSync(explicit)
+      ? explicit
+      : museConfigHomes()
+          .map((configHome) => join(configHome, 'muse', 'auth.json'))
+          .find((path) => existsSync(path))
   if (!source) return undefined
 
   const dest = join(destConfigHome, 'muse', 'auth.json')

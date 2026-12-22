@@ -432,10 +432,11 @@ export default function AgentPane({
           toast(`Agent failed to start: ${msg}`, 'err')
         }
         term.write(`\r\n\x1b[31m[failed to start ${kind}: ${msg}]\x1b[0m\r\n`)
+        const cliName = kind === 'antigravity' ? 'agy' : kind === 'cursor' ? 'cursor-agent' : kind
         term.write(
           kind === 'devterm'
             ? `\x1b[90mAuthenticate with /login or a provider API-key environment variable, then retry. DevTerm does not store model credentials.\x1b[0m\r\n`
-            : `\x1b[90mIs the \`${kind}\` CLI installed and on PATH? Authenticated with an API key or /login? Is the SSH session connected?\x1b[0m\r\n`
+            : `\x1b[90mIs the \`${cliName}\` CLI installed and on PATH? Authenticated with an API key or /login? Is the SSH session connected?\x1b[0m\r\n`
         )
         if (launch?.requestId) useSessions.getState().close(sessionId)
       }

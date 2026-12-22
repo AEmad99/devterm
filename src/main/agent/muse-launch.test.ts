@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import {
@@ -209,6 +210,29 @@ describe('Muse Code CLI launch', () => {
     } finally {
       spec.cleanup()
       assert.equal(existsSync(configHome), false)
+    }
+  })
+
+  it('copies auth.json from explicit MUSE_AUTH_PATH when set', async () => {
+    const authDir = mkdtempSync(join(tmpdir(), 'devterm-muse-auth-'))
+    const authPath = join(authDir, 'custom-auth.json')
+    writeFileSync(authPath, '{"token":"muse-custom"}')
+    const prev = process.env.MUSE_AUTH_PATH
+    process.env.MUSE_AUTH_PATH = authPath
+    let spec: Awaited<ReturnType<typeof prepareMuseLaunch>> | undefined
+    try {
+      spec = await prepareMuseLaunch('host briefing', {
+        url: 'http://127.0.0.1:12345/mcp',
+        token: 'test-token',
+        port: 12345
+      })
+      assert.ok(spec.env.MUSE_AUTH_PATH)
+      assert.equal(readFileSync(spec.env.MUSE_AUTH_PATH, 'utf8'), '{"token":"muse-custom"}')
+    } finally {
+      spec?.cleanup()
+      if (prev === undefined) delete process.env.MUSE_AUTH_PATH
+      else process.env.MUSE_AUTH_PATH = prev
+      rmSync(authDir, { recursive: true, force: true })
     }
   })
 })

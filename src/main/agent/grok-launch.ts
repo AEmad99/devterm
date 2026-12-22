@@ -1,10 +1,16 @@
-import { execSync } from 'child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { homedir, tmpdir } from 'os'
-import { join } from 'path'
+import { join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
 import type { AgentEffort } from '@shared/types'
 import type { AgentLaunchExtras, AgentLaunchSpec } from './launch'
+import {
+  commonPosixBinDirs,
+  commonWindowsBinDirs,
+  posixCandidates,
+  resolveAgentCliSync,
+  windowsCandidates
+} from './resolve-cli'
 import { buildGrokMd } from './context'
 
 const GROK_EFFORTS: readonly AgentEffort[] = ['low', 'medium', 'high', 'max']
@@ -19,44 +25,33 @@ export function normalizeGrokEffort(value: unknown): AgentEffort | undefined {
 /**
  * Resolve the interactive `grok` binary. Never invoked with `-p` / headless mode.
  *
- * The official installer places `grok.exe` under `~/.grok/bin/`. On Windows,
- * also prefer a `.exe` shim from `where` over any POSIX shell wrapper.
+ * Checks `$GROK_BIN_DIR`, `~/.grok/bin/`, common user/package-manager bin dirs,
+ * current PATH, and refreshed OS PATH (Windows registry / POSIX login shell).
  */
 export function resolveGrokBin(): string {
-  const homeBin =
+  const home = homedir()
+  const grokBinDir = process.env.GROK_BIN_DIR?.trim()
+  const candidates =
     process.platform === 'win32'
-      ? join(homedir(), '.grok', 'bin', 'grok.exe')
-      : join(homedir(), '.grok', 'bin', 'grok')
-  if (existsSync(homeBin)) return homeBin
-
-  if (process.platform === 'win32') {
-    try {
-      const out = execSync('where grok', { encoding: 'utf8' })
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean)
-      const winShim = out.find(
-        (p) =>
-          p.toLowerCase().endsWith('.cmd') ||
-          p.toLowerCase().endsWith('.bat') ||
-          p.toLowerCase().endsWith('.exe')
-      )
-      if (winShim) return winShim
-      if (out[0]) return out[0]
-    } catch {
-      /* grok not on PATH; fall through */
-    }
-    return 'grok.exe'
-  }
-  try {
-    const out = execSync('command -v grok', { encoding: 'utf8' })
-      .split(/\r?\n/)
-      .find((l) => l.trim())
-    if (out && out.trim()) return out.trim()
-  } catch {
-    /* fall through */
-  }
-  return 'grok'
+      ? windowsCandidates(
+          [
+            grokBinDir || '',
+            win32.join(home, '.grok', 'bin'),
+            ...commonWindowsBinDirs(process.env, home)
+          ].filter(Boolean),
+          ['grok']
+        )
+      : posixCandidates(
+          [grokBinDir || '', join(home, '.grok', 'bin'), ...commonPosixBinDirs()].filter(Boolean),
+          ['grok']
+        )
+  return resolveAgentCliSync({
+    cacheKey: 'grok',
+    names: ['grok'],
+    candidates,
+    winFallback: 'grok.exe',
+    posixFallback: 'grok'
+  })
 }
 
 function grokMcpToml(bridge: BridgeInfo): string {

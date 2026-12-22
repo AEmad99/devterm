@@ -1,11 +1,16 @@
-import { execSync } from 'child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { homedir, tmpdir } from 'os'
-import { join } from 'path'
+import { join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
 import type { AgentEffort } from '@shared/types'
 import type { AgentLaunchExtras, AgentLaunchSpec } from './launch'
-import { resolveCached } from './launch'
+import {
+  commonPosixBinDirs,
+  commonWindowsBinDirs,
+  posixCandidates,
+  resolveAgentCli,
+  windowsCandidates
+} from './resolve-cli'
 import { buildAntigravityMd } from './context'
 
 /** Map DevTerm effort levels onto agy's `--effort` (low | medium | high). */
@@ -22,45 +27,55 @@ export function antigravityEffort(value: unknown): AgentEffort | undefined {
 export const ANTIGRAVITY_PROMPT_ARG_LIMIT = 12000
 
 /**
+ * Candidate install paths for Google Antigravity CLI (`agy` / `antigravity`).
+ *
+ * Official installer defaults:
+ * - Windows (`install.ps1` / `install.cmd`): `%LOCALAPPDATA%\agy\bin\agy.exe`
+ * - macOS / Linux (`install.sh`): `~/.local/bin/agy`
+ * Also checks the legacy `~/.gemini/antigravity-cli/bin/` directory and common
+ * user / package-manager bin directories.
+ */
+export function antigravityBinCandidates(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir()
+): string[] {
+  const names = ['agy', 'antigravity']
+  if (platform === 'win32') {
+    const userProfile = env.USERPROFILE?.trim() || home
+    const localAppData =
+      env.LOCALAPPDATA?.trim() || (userProfile ? win32.join(userProfile, 'AppData', 'Local') : '')
+    const dirs = [
+      localAppData ? win32.join(localAppData, 'agy', 'bin') : '',
+      localAppData ? win32.join(localAppData, 'antigravity', 'bin') : '',
+      userProfile ? win32.join(userProfile, '.gemini', 'antigravity-cli', 'bin') : '',
+      ...commonWindowsBinDirs(env, home)
+    ].filter(Boolean)
+    return windowsCandidates(dirs, names)
+  }
+  const dirs = [
+    home ? join(home, '.local', 'bin') : '',
+    home ? join(home, '.gemini', 'antigravity-cli', 'bin') : '',
+    ...commonPosixBinDirs(env, home)
+  ].filter(Boolean)
+  return posixCandidates(dirs, names)
+}
+
+/**
  * Resolve the interactive `agy` / `antigravity` binary (Google Antigravity CLI).
  *
- * Checks standard install paths (`~/.gemini/antigravity-cli/bin/`), Windows `.cmd` / `.exe` shims,
- * and PATH via `where` / `command -v`.
+ * Checks official install paths (`%LOCALAPPDATA%\agy\bin\` on Windows,
+ * `~/.local/bin/` on POSIX), legacy `~/.gemini/antigravity-cli/bin/`,
+ * current PATH, and refreshed OS PATH (Windows registry / POSIX login shell).
  */
 export async function resolveAntigravityBin(): Promise<string> {
-  const homeBin =
-    process.platform === 'win32'
-      ? join(homedir(), '.gemini', 'antigravity-cli', 'bin', 'agy.exe')
-      : join(homedir(), '.gemini', 'antigravity-cli', 'bin', 'agy')
-  if (existsSync(homeBin)) return homeBin
-
-  const altHomeBin =
-    process.platform === 'win32'
-      ? join(homedir(), '.gemini', 'antigravity-cli', 'bin', 'antigravity.exe')
-      : join(homedir(), '.gemini', 'antigravity-cli', 'bin', 'antigravity')
-  if (existsSync(altHomeBin)) return altHomeBin
-
-  if (process.platform === 'win32') {
-    try {
-      const out = execSync('where agy antigravity', { encoding: 'utf8' })
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean)
-      const winShim = out.find(
-        (p) =>
-          p.toLowerCase().endsWith('.cmd') ||
-          p.toLowerCase().endsWith('.bat') ||
-          p.toLowerCase().endsWith('.exe')
-      )
-      if (winShim) return winShim
-      if (out[0]) return out[0]
-    } catch {
-      /* not found on PATH; fall through */
-    }
-    return resolveCached('agy', 'agy.cmd', 'agy')
-  }
-
-  return resolveCached('agy', 'agy.cmd', 'agy')
+  return resolveAgentCli({
+    cacheKey: 'antigravity',
+    names: ['agy', 'antigravity'],
+    candidates: antigravityBinCandidates(),
+    winFallback: 'agy.exe',
+    posixFallback: 'agy'
+  })
 }
 
 /**

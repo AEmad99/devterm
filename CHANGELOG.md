@@ -3,6 +3,16 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## 1.6.10 — 2026-12-22
+
+### Fixed
+
+- Antigravity (`agy`) and all other external agent CLIs (`claude`, `codex`, `opencode`, `kimi`, `grok`, `muse`, `cursor-agent`, `pi`) now resolve across their official per-user install directories (including `%LOCALAPPDATA%\agy\bin` on Windows and `~/.local/bin` on macOS/Linux) instead of only checking legacy paths or a stale inherited `PATH`.
+- When a CLI is installed outside DevTerm's current `PATH`, resolution falls back to the Windows User/System registry `Path` (expanding `%VAR%` references) or the POSIX login shell `PATH`, and prepends the resolved binary's directory to the spawned PTY's `PATH` so child commands work reliably.
+- On Windows, CLI lookup prefers native `.exe` executables over `.cmd`/`.bat` shims, avoids caching missing/bare fallbacks, and evicts stale cached paths if a CLI is moved or uninstalled.
+- Direct agent launches (`agent:open`) now fail fast with a clear message naming the missing CLI (for example `agy` for Antigravity or `cursor-agent` for Cursor) instead of letting `node-pty` throw an opaque `Error: File not found: `.
+- Codex and Muse now honor custom `CODEX_HOME` and `MUSE_AUTH_PATH` environment variables when copying existing login credentials into their isolated session directories.
+
 ## 1.6.9 — 2026-11-24
 
 ### Fixed

@@ -39,7 +39,12 @@ import {
   type AgentLaunchExtras
 } from '../agent/launch'
 import { buildLocalNativeMd, localBrowserToolPrefix } from '../agent/context'
-import { assertAgentBinAvailable, normalizeHandoffModel } from '../agent/agent-bin'
+import {
+  assertAgentBinAvailable,
+  assertAgentBinPath,
+  normalizeHandoffModel
+} from '../agent/agent-bin'
+import { withBinDirOnPath } from '../agent/resolve-cli'
 import { buildClaudeMd, prepareClaudeLaunch } from '../agent/claude-launch'
 import { buildKimiMd, prepareKimiLaunch } from '../agent/kimi-launch'
 import { buildOpencodeMd, prepareOpencodeLaunch } from '../agent/opencode-launch'
@@ -854,12 +859,14 @@ export function registerAgentIpc(
                               mkdirSync(piOpts.sessionDir, { recursive: true })
                               return prepareAgentLaunch(remoteBriefing(buildAgentsMd), info, piOpts)
                             })()
+      const bin = assertAgentBinPath(opts.kind, spec.bin)
+      const env = opts.kind === 'devterm' ? spec.env : withBinDirOnPath(spec.env, bin)
       const { id: ptyId } = pty.create(
         {
-          shell: spec.bin,
+          shell: bin,
           args: spec.args,
           cwd: spec.cwd,
-          env: spec.env,
+          env,
           cols: opts.cols,
           rows: opts.rows
         },

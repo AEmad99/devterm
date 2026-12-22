@@ -1,9 +1,16 @@
-import { execSync } from 'child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { homedir, tmpdir } from 'os'
-import { join } from 'path'
+import { join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
 import type { AgentLaunchExtras, AgentLaunchSpec } from './launch'
+import {
+  commonPosixBinDirs,
+  commonWindowsBinDirs,
+  isNotGrokBinary,
+  posixCandidates,
+  resolveAgentCliSync,
+  windowsCandidates
+} from './resolve-cli'
 import { buildCursorMd } from './context'
 
 /**
@@ -12,8 +19,15 @@ import { buildCursorMd } from './context'
  */
 export const CURSOR_PROMPT_ARG_LIMIT = 12000
 
+/** Accept `cursor-agent` anywhere, or bare `agent` only under a `cursor-agent` dir. */
+function isCursorBinaryPath(filePath: string): boolean {
+  if (/cursor-agent/i.test(filePath)) return true
+  if (/[\\/]cursor-agent[\\/]/i.test(filePath)) return true
+  return false
+}
+
 /**
- * Resolve the interactive Cursor Agent CLI (`agent` / `cursor-agent`).
+ * Resolve the interactive Cursor Agent CLI (`cursor-agent` / `agent`).
  *
  * Prefer the official Windows install under `%LOCALAPPDATA%\\cursor-agent\\`
  * and the `cursor-agent` shim over a bare `agent` on PATH — Grok and other
@@ -21,71 +35,40 @@ export const CURSOR_PROMPT_ARG_LIMIT = 12000
  * Never invoked with `-p` / print mode.
  */
 export function resolveCursorBin(): string {
+  const home = homedir()
   if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA?.trim()
-    if (localAppData) {
-      for (const name of ['cursor-agent.cmd', 'agent.cmd', 'cursor-agent.exe', 'agent.exe']) {
-        const installed = join(localAppData, 'cursor-agent', name)
-        if (existsSync(installed)) return installed
-      }
-    }
-
-    try {
-      const out = execSync('where cursor-agent agent', { encoding: 'utf8' })
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-      const cursorShim = out.find((path) => /cursor-agent/i.test(path))
-      if (cursorShim) {
-        const winShim = preferWindowsShim(
-          out.filter((path) => /cursor-agent/i.test(path))
-        )
-        if (winShim) return winShim
-        return cursorShim
-      }
-      // Bare `agent` matches are only safe when they live under cursor-agent/.
-      const underInstall = preferWindowsShim(
-        out.filter((path) => /[\\/]cursor-agent[\\/]/i.test(path))
-      )
-      if (underInstall) return underInstall
-    } catch {
-      /* Cursor CLI is not on PATH; use the standard Windows fallback below. */
-    }
-    return join(process.env.LOCALAPPDATA ?? '', 'cursor-agent', 'cursor-agent.cmd')
+    const localAppData = process.env.LOCALAPPDATA?.trim() || win32.join(home, 'AppData', 'Local')
+    const installDir = win32.join(localAppData, 'cursor-agent')
+    const candidates = [
+      ...windowsCandidates([installDir], ['cursor-agent', 'agent']),
+      ...windowsCandidates(commonWindowsBinDirs(process.env, home), ['cursor-agent'])
+    ]
+    return resolveAgentCliSync({
+      cacheKey: 'cursor',
+      names: ['cursor-agent', 'agent'],
+      candidates,
+      filterMatch: isCursorBinaryPath,
+      winFallback: win32.join(installDir, 'cursor-agent.cmd'),
+      posixFallback: 'cursor-agent'
+    })
   }
 
-  const homeBin = join(homedir(), '.local', 'bin')
-  for (const name of ['cursor-agent', 'agent']) {
-    const candidate = join(homeBin, name)
-    if (existsSync(candidate)) return candidate
-  }
-
-  try {
-    const out = execSync('command -v cursor-agent agent', { encoding: 'utf8' })
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-    const cursor = out.find((path) => /cursor-agent/i.test(path))
-    if (cursor) return cursor
-    // Same collision risk as Windows: only accept bare `agent` from a
-    // cursor-agent install prefix.
-    const underInstall = out.find((path) => /\/cursor-agent\//i.test(path))
-    if (underInstall) return underInstall
-  } catch {
-    /* fall through */
-  }
-  return 'cursor-agent'
-}
-
-function preferWindowsShim(paths: string[]): string | undefined {
-  return (
-    paths.find(
-      (path) =>
-        path.toLowerCase().endsWith('.cmd') ||
-        path.toLowerCase().endsWith('.bat') ||
-        path.toLowerCase().endsWith('.exe')
-    ) ?? paths[0]
-  )
+  const localBin = join(home, '.local', 'bin')
+  const candidates = [
+    join(localBin, 'cursor-agent'),
+    ...posixCandidates(commonPosixBinDirs(process.env, home), ['cursor-agent']),
+    join(localBin, 'agent')
+  ]
+  return resolveAgentCliSync({
+    cacheKey: 'cursor',
+    names: ['cursor-agent', 'agent'],
+    candidates,
+    filterMatch: (filePath) =>
+      (filePath === join(localBin, 'agent') && isNotGrokBinary(filePath)) ||
+      isCursorBinaryPath(filePath),
+    winFallback: 'cursor-agent.cmd',
+    posixFallback: 'cursor-agent'
+  })
 }
 
 /** MCP entry Cursor CLI accepts for DevTerm's streamable HTTP bridge. */

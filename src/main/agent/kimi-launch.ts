@@ -1,24 +1,50 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs'
-import { tmpdir } from 'os'
-import { join } from 'path'
+import { homedir, tmpdir } from 'os'
+import { join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
-import { resolveCached } from './launch'
 import type { AgentLaunchExtras, AgentLaunchSpec } from './launch'
+import {
+  commonPosixBinDirs,
+  commonWindowsBinDirs,
+  posixCandidates,
+  resolveAgentCli,
+  windowsCandidates
+} from './resolve-cli'
 import { buildKimiMd } from './context'
 
 /**
  * Resolve the interactive `kimi` binary (Moonshot AI Kimi Code CLI). Never
  * invoked in non-interactive mode.
  *
- * Mirrors the pi / claude / opencode resolution quirk: npm writes a
- * POSIX-shell `kimi` shim alongside the Windows `.cmd` shim, and CreateProcessW
- * can't run the POSIX one (error 193). Prefer the `.cmd` / `.bat` / `.exe`
- * shim on Windows; fall back to whatever `where` finds first if only the POSIX
- * shim is present so the user gets a clear 193 to fix rather than a silent
- * wrong pick.
+ * Checks `~/.local/bin`, `~/.kimi-code/bin`, `%LOCALAPPDATA%\Programs\kimi`,
+ * common npm/brew/user bin dirs, current PATH, and refreshed OS PATH.
  */
 export async function resolveKimiBin(): Promise<string> {
-  return resolveCached('kimi', 'kimi.cmd', 'kimi')
+  const home = homedir()
+  const localAppData = process.env.LOCALAPPDATA?.trim() || win32.join(home, 'AppData', 'Local')
+  const candidates =
+    process.platform === 'win32'
+      ? windowsCandidates(
+          [
+            win32.join(home, '.local', 'bin'),
+            win32.join(home, '.kimi-code', 'bin'),
+            win32.join(localAppData, 'Programs', 'kimi'),
+            win32.join(localAppData, 'Programs', 'kimi-code'),
+            ...commonWindowsBinDirs(process.env, home)
+          ],
+          ['kimi']
+        )
+      : posixCandidates(
+          [join(home, '.local', 'bin'), join(home, '.kimi-code', 'bin'), ...commonPosixBinDirs()],
+          ['kimi']
+        )
+  return resolveAgentCli({
+    cacheKey: 'kimi',
+    names: ['kimi'],
+    candidates,
+    winFallback: 'kimi.exe',
+    posixFallback: 'kimi'
+  })
 }
 
 /**
