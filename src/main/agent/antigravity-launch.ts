@@ -31,6 +31,33 @@ export function antigravityGlobalMcpConfigPath(home: string = homedir()): string
   return join(home, '.gemini', 'config', 'mcp_config.json')
 }
 
+/**
+ * Resolve all global Antigravity MCP config files that should receive the
+ * per-session bridge entry:
+ * - Primary (`agy` v1.0+): `~/.gemini/config/mcp_config.json` (always included)
+ * - Existing legacy paths (`~/.gemini/antigravity-cli/mcp_config.json` and
+ *   `~/.gemini/antigravity/mcp_config.json`) if present on disk
+ * - Alternate `HOME` dir on Windows when it differs from `os.homedir()` and
+ *   already has a `.gemini` folder
+ */
+export function antigravityGlobalMcpConfigPaths(
+  home: string = homedir(),
+  env: NodeJS.ProcessEnv = process.env
+): string[] {
+  const paths = new Set<string>([antigravityGlobalMcpConfigPath(home)])
+  for (const legacy of [
+    join(home, '.gemini', 'antigravity-cli', 'mcp_config.json'),
+    join(home, '.gemini', 'antigravity', 'mcp_config.json')
+  ]) {
+    if (existsSync(legacy)) paths.add(legacy)
+  }
+  const envHome = env.HOME?.trim()
+  if (envHome && envHome !== home && existsSync(join(envHome, '.gemini'))) {
+    paths.add(antigravityGlobalMcpConfigPath(envHome))
+  }
+  return [...paths]
+}
+
 /** Build the canonical Antigravity CLI (`agy`) Streamable HTTP MCP config entry. */
 export function buildAntigravityMcpConfig(bridge: BridgeInfo): {
   mcpServers: {
@@ -55,13 +82,25 @@ export function buildAntigravityMcpConfig(bridge: BridgeInfo): {
 }
 
 /**
+ * Parse an existing `mcp_config.json`, tolerating a UTF-8 BOM (common on
+ * Windows editors/PowerShell) and empty/whitespace-only files.
+ */
+function readMcpConfigJson(configPath: string): Record<string, unknown> | null {
+  const raw = readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '')
+  if (!raw.trim()) return {}
+  const parsed = JSON.parse(raw) as unknown
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  return { ...(parsed as Record<string, unknown>) }
+}
+
+/**
  * Safely merge `mcpServers.devterm` into Antigravity's global `mcp_config.json`,
  * preserving every other server entry verbatim. Returns an idempotent cleanup
  * callback that restores/removes `devterm` only if it still points at this
  * session's `bridge.url` (so closing an older pane cannot clobber a newer one).
  *
  * If an existing config file is malformed JSON, it is left untouched rather
- * than overwritten.
+ * than overwritten (and a warning is logged for diagnostics).
  */
 export function registerAntigravityGlobalMcp(configPath: string, bridge: BridgeInfo): () => void {
   const existed = existsSync(configPath)
@@ -71,13 +110,17 @@ export function registerAntigravityGlobalMcp(configPath: string, bridge: BridgeI
 
   if (existed) {
     try {
-      const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as unknown
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      const parsed = readMcpConfigJson(configPath)
+      if (!parsed) {
+        console.warn(`[antigravity] skipping non-object MCP config: ${configPath}`)
         return () => undefined
       }
-      root = { ...(parsed as Record<string, unknown>) }
-    } catch {
+      root = parsed
+    } catch (err) {
       // Never clobber an unreadable/malformed user config file.
+      console.warn(
+        `[antigravity] skipping malformed MCP config (${configPath}): ${err instanceof Error ? err.message : String(err)}`
+      )
       return () => undefined
     }
   }
@@ -98,7 +141,10 @@ export function registerAntigravityGlobalMcp(configPath: string, bridge: BridgeI
   try {
     mkdirSync(dirname(configPath), { recursive: true })
     writeFileSync(configPath, JSON.stringify(root, null, 2), { mode: 0o600 })
-  } catch {
+  } catch (err) {
+    console.warn(
+      `[antigravity] failed to write MCP config (${configPath}): ${err instanceof Error ? err.message : String(err)}`
+    )
     return () => undefined
   }
 
@@ -108,8 +154,8 @@ export function registerAntigravityGlobalMcp(configPath: string, bridge: BridgeI
     cleaned = true
     try {
       if (!existsSync(configPath)) return
-      const current = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>
-      if (!current || typeof current !== 'object' || Array.isArray(current)) return
+      const current = readMcpConfigJson(configPath)
+      if (!current) return
       const servers =
         current.mcpServers &&
         typeof current.mcpServers === 'object' &&
@@ -251,14 +297,18 @@ export async function prepareAntigravityLaunch(
   writeFileSync(join(overlay, 'mcp.json'), compatJson, { mode: 0o600 })
 
   // Register globally so both native-local sessions (cwd = operator folder) and
-  // untrusted temp remote overlays see `devterm` immediately.
-  const globalConfigPath =
+  // untrusted temp remote overlays see `devterm` immediately (including older
+  // `agy` installs that still read legacy config paths).
+  const globalPaths =
     options?.globalConfigPath === null
-      ? undefined
-      : (options?.globalConfigPath ?? antigravityGlobalMcpConfigPath())
-  const cleanupGlobal = globalConfigPath
-    ? registerAntigravityGlobalMcp(globalConfigPath, bridge)
-    : () => undefined
+      ? []
+      : options?.globalConfigPath
+        ? [options.globalConfigPath]
+        : antigravityGlobalMcpConfigPaths()
+  const cleanups = globalPaths.map((p) => registerAntigravityGlobalMcp(p, bridge))
+  const cleanupGlobal = () => {
+    for (const fn of cleanups) fn()
+  }
 
   // A positional prompt starts an INTERACTIVE session with that initial input
   // (only `-p`/`--prompt` is headless) — so the handoff task travels on argv.

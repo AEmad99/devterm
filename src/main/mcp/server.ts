@@ -231,17 +231,28 @@ export class McpBridge {
     // browser on the box after a DNS rebind) that tried to reach the bridge would
     // carry an `Origin` and/or a non-loopback `Host`. The bundled MCP SDK ships
     // no rebinding protection, so reject both here before touching the transport.
+    const reject = (status: number, text: string, reason: string) => {
+      console.warn(`[mcp] ${req.method ?? 'UNKNOWN'} ${req.url ?? '/'} -> ${status}: ${reason}`)
+      if (
+        !this.stopped &&
+        (this.state === 'starting' || this.state === 'listening' || this.state === 'disconnected')
+      ) {
+        this.emit(this.state, `Rejected MCP ${req.method ?? 'request'} (${status}): ${reason}`)
+      }
+      if (!res.headersSent) res.writeHead(status, { 'content-type': 'text/plain' }).end(text)
+    }
+
     if (req.headers['origin']) {
-      res.writeHead(403, { 'content-type': 'text/plain' }).end('forbidden')
+      reject(403, 'forbidden', 'unexpected Origin header')
       return
     }
     const host = req.headers['host']
     if (host !== `127.0.0.1:${this.port}` && host !== `localhost:${this.port}`) {
-      res.writeHead(403, { 'content-type': 'text/plain' }).end('forbidden')
+      reject(403, 'forbidden', `unexpected Host header (${host ?? 'missing'})`)
       return
     }
     if (!safeBearerEqual(req.headers['authorization'], `Bearer ${this.token}`)) {
-      res.writeHead(401, { 'content-type': 'text/plain' }).end('unauthorized')
+      reject(401, 'unauthorized', 'missing or mismatched bearer token')
       return
     }
     this.lastActivityAt = Date.now()
@@ -259,9 +270,10 @@ export class McpBridge {
       const transport = this.transports.get(sessionId)
       if (!transport) {
         // Per MCP Streamable HTTP spec: 404 tells clients to re-initialize.
-        res.writeHead(404, { 'content-type': 'text/plain' }).end('session not found')
+        reject(404, 'session not found', 'unknown mcp-session-id on GET')
         return
       }
+      ensureAcceptHeader(req, ['text/event-stream'])
       this.activeStreams += 1
       this.emit('connected', 'Agent MCP stream connected')
       res.once('close', () => {
@@ -287,7 +299,7 @@ export class McpBridge {
     if (req.method === 'DELETE') {
       const transport = sessionId ? this.transports.get(sessionId) : undefined
       if (!transport) {
-        res.writeHead(404, { 'content-type': 'text/plain' }).end('session not found')
+        reject(404, 'session not found', 'unknown mcp-session-id on DELETE')
         return
       }
       try {
@@ -307,18 +319,17 @@ export class McpBridge {
 
     // Some MCP CLI clients send `Accept: application/json` (or `*/*`) on POST.
     // The SDK rejects anything missing either media type with 406 even when
-    // `enableJsonResponse: true` only ever replies with JSON.
-    const accept = firstHeader(req.headers['accept']) ?? ''
-    if (!accept.includes('application/json') || !accept.includes('text/event-stream')) {
-      req.headers['accept'] = 'application/json, text/event-stream'
-    }
+    // `enableJsonResponse: true` only ever replies with JSON. Update BOTH
+    // `req.headers` and `req.rawHeaders` because `@hono/node-server` reads
+    // `rawHeaders` when materializing Headers.
+    ensureAcceptHeader(req, ['application/json', 'text/event-stream'])
 
     // Read the JSON-RPC body up front so we can tell an `initialize` (which
     // starts a new session) from a normal request that must carry its session
     // id. The transport accepts the pre-parsed body, so it is not read twice.
     const body = await readJsonBody(req)
     if (body === undefined) {
-      res.writeHead(400, { 'content-type': 'text/plain' }).end('invalid json body')
+      reject(400, 'invalid json body', 'malformed or oversized JSON body')
       return
     }
 
@@ -326,11 +337,14 @@ export class McpBridge {
     if (!transport) {
       if (sessionId) {
         // Unknown/expired session: 404 instructs clients to re-initialize.
-        res.writeHead(404, { 'content-type': 'text/plain' }).end('session not found')
+        reject(404, 'session not found', 'unknown mcp-session-id on POST')
         return
       }
-      if (!isInitializeRequest(body)) {
-        res.writeHead(400, { 'content-type': 'text/plain' }).end('missing or invalid session')
+      const hasInitialize = Array.isArray(body)
+        ? body.some((msg) => isInitializeRequest(msg))
+        : isInitializeRequest(body)
+      if (!hasInitialize) {
+        reject(400, 'missing or invalid session', 'POST without session id was not initialize')
         return
       }
       // New session: its own transport + server so a reconnecting client can
@@ -382,19 +396,20 @@ export class McpBridge {
       transport = created
     }
 
-    if (
-      this.state === 'starting' ||
-      this.state === 'listening' ||
-      this.state === 'disconnected' ||
-      // A transient transport/handle error must not pin the bridge red
-      // forever: a subsequent valid agent request proves liveness again.
-      this.state === 'error'
-    ) {
-      this.emit('connected', 'Agent MCP request received')
-    }
-
     try {
       await transport.handleRequest(req, res, body)
+      if (res.statusCode >= 400) {
+        console.warn(`[mcp] POST ${req.url ?? '/'} -> ${res.statusCode}`)
+      } else if (
+        this.state === 'starting' ||
+        this.state === 'listening' ||
+        this.state === 'disconnected' ||
+        // A transient transport/handle error must not pin the bridge red
+        // forever: a subsequent valid agent request proves liveness again.
+        this.state === 'error'
+      ) {
+        this.emit('connected', 'Agent MCP request received')
+      }
     } catch (err) {
       this.emit('error', err instanceof Error ? err.message : String(err))
       if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain' }).end('bridge error')
@@ -446,6 +461,26 @@ export class McpBridge {
 function firstHeader(value: string | string[] | undefined): string | undefined {
   if (Array.isArray(value)) return value[0]
   return value
+}
+
+/**
+ * Ensure the `Accept` header includes every required media type in both
+ * `req.headers` and `req.rawHeaders` so `@hono/node-server` (used internally by
+ * `@modelcontextprotocol/sdk`) sees the normalized header even when materializing
+ * Web `Headers` from `rawHeaders`.
+ */
+function ensureAcceptHeader(req: IncomingMessage, required: string[]): void {
+  const current = firstHeader(req.headers['accept']) ?? ''
+  if (required.every((type) => current.includes(type))) return
+  const merged = required.join(', ')
+  req.headers['accept'] = merged
+  const nextRaw: string[] = []
+  for (let i = 0; i < req.rawHeaders.length; i += 2) {
+    if (req.rawHeaders[i].toLowerCase() === 'accept') continue
+    nextRaw.push(req.rawHeaders[i], req.rawHeaders[i + 1])
+  }
+  nextRaw.push('Accept', merged)
+  req.rawHeaders = nextRaw
 }
 
 /**

@@ -109,4 +109,66 @@ describe('McpBridge Streamable HTTP compatibility', () => {
       await bridge.stop()
     }
   })
+
+  it('handles batched initialize without Accept and rejects invalid bearer without marking connected', async () => {
+    const states: string[] = []
+    const bridge = new McpBridge(
+      {
+        sessionId: 'test-mcp-batch',
+        host: new LocalHostBackend(),
+        getContext: () => localContext(),
+        hostDown: () => false,
+        airGapped: false,
+        policy: new Policy('full'),
+        confirm: async () => 'approved',
+        hostTools: false
+      },
+      (s) => states.push(s.state)
+    )
+    const info = await bridge.start()
+    try {
+      const badAuth = await fetch(info.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer wrong' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'bad-auth', version: '1.0.0' }
+          }
+        })
+      })
+      assert.equal(badAuth.status, 401)
+      assert.equal(states.includes('connected'), false)
+
+      const batchRes = await fetch(info.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${info.token}`
+        },
+        body: JSON.stringify([
+          {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: {
+              protocolVersion: '2025-03-26',
+              capabilities: {},
+              clientInfo: { name: 'batch-test', version: '1.0.0' }
+            }
+          }
+        ])
+      })
+      assert.equal(batchRes.status, 200)
+      assert.ok(batchRes.headers.get('mcp-session-id'))
+      assert.equal(states.includes('connected'), true)
+    } finally {
+      await bridge.stop()
+    }
+  })
 })

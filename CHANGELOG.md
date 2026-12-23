@@ -3,6 +3,15 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## 1.7.1 — 2026-12-23
+
+### Fixed
+
+- Fixed Antigravity (`agy`) staying stuck on **Waiting for agent** during remote SSH startup:
+  - `registerAntigravityGlobalMcp` now tolerates UTF-8 BOM-prefixed and empty/whitespace-only `mcp_config.json` files (which previously caused `JSON.parse` to throw and silently skip registering the DevTerm MCP bridge).
+  - DevTerm now also registers (and cleanly removes) `mcpServers.devterm` in existing legacy global paths (`~/.gemini/antigravity-cli/mcp_config.json`, `~/.gemini/antigravity/mcp_config.json`) and alternate `HOME/.gemini/config/mcp_config.json` when `HOME` differs from `os.homedir()`, and logs warnings instead of silently ignoring unreadable/unwritable configs.
+  - `McpBridge` now updates both `req.headers` and `req.rawHeaders` when normalizing `Accept` headers (required by `@hono/node-server` inside `@modelcontextprotocol/sdk` v1.30), normalizes `Accept: text/event-stream` on session `GET` streams, supports JSON-RPC batched `initialize` requests, emits `connected` only after a valid `< 400` response, and surfaces non-sensitive rejection diagnostics in the bridge status tooltip and console.
+
 ## 1.7.0 — 2026-12-23
 
 ### Added

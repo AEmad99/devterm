@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import {
   ANTIGRAVITY_PROMPT_ARG_LIMIT,
   antigravityEffort,
+  antigravityGlobalMcpConfigPaths,
   prepareAntigravityLaunch,
   registerAntigravityGlobalMcp,
   resolveAntigravityBin
@@ -98,7 +99,31 @@ describe('Antigravity CLI launch', () => {
       // Restores prior entry (session 1) safely.
       assert.equal(afterSecond.mcpServers.devterm.serverUrl, 'http://127.0.0.1:22222/mcp')
 
-      // 3. Leaves malformed JSON untouched.
+      // 3. Tolerates UTF-8 BOM and empty/whitespace-only files on Windows.
+      writeFileSync(configPath, '\uFEFF{"mcpServers":{"keep":{"serverUrl":"https://ok/mcp"}}}')
+      const cleanBom = registerAntigravityGlobalMcp(configPath, {
+        url: 'http://127.0.0.1:44440/mcp',
+        token: 'tok-bom',
+        port: 44440
+      })
+      const afterBom = JSON.parse(readFileSync(configPath, 'utf8'))
+      assert.equal(afterBom.mcpServers.devterm.serverUrl, 'http://127.0.0.1:44440/mcp')
+      assert.equal(afterBom.mcpServers.keep.serverUrl, 'https://ok/mcp')
+      cleanBom()
+
+      writeFileSync(configPath, '   \r\n')
+      const cleanEmpty = registerAntigravityGlobalMcp(configPath, {
+        url: 'http://127.0.0.1:44441/mcp',
+        token: 'tok-empty',
+        port: 44441
+      })
+      assert.equal(
+        JSON.parse(readFileSync(configPath, 'utf8')).mcpServers.devterm.serverUrl,
+        'http://127.0.0.1:44441/mcp'
+      )
+      cleanEmpty()
+
+      // 4. Leaves malformed JSON untouched.
       writeFileSync(configPath, '{not valid json')
       const cleanBad = registerAntigravityGlobalMcp(configPath, {
         url: 'http://127.0.0.1:44444/mcp',
@@ -109,6 +134,34 @@ describe('Antigravity CLI launch', () => {
       assert.equal(readFileSync(configPath, 'utf8'), '{not valid json')
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('discovers primary config plus existing legacy and alternate HOME config paths', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'devterm-agy-paths-'))
+    const altHome = mkdtempSync(join(tmpdir(), 'devterm-agy-alt-home-'))
+    try {
+      const primary = join(dir, '.gemini', 'config', 'mcp_config.json')
+      assert.deepEqual(antigravityGlobalMcpConfigPaths(dir, {}), [primary])
+
+      const legacyCli = join(dir, '.gemini', 'antigravity-cli', 'mcp_config.json')
+      const legacyApp = join(dir, '.gemini', 'antigravity', 'mcp_config.json')
+      mkdirSync(join(dir, '.gemini', 'antigravity-cli'), { recursive: true })
+      mkdirSync(join(dir, '.gemini', 'antigravity'), { recursive: true })
+      writeFileSync(legacyCli, '{}')
+      writeFileSync(legacyApp, '{}')
+      mkdirSync(join(altHome, '.gemini'), { recursive: true })
+      const altPrimary = join(altHome, '.gemini', 'config', 'mcp_config.json')
+
+      assert.deepEqual(antigravityGlobalMcpConfigPaths(dir, { HOME: altHome }), [
+        primary,
+        legacyCli,
+        legacyApp,
+        altPrimary
+      ])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+      rmSync(altHome, { recursive: true, force: true })
     }
   })
 
