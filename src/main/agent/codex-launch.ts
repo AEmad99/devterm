@@ -96,7 +96,7 @@ sandbox_mode = "${sandbox}"
 web_search = "disabled"
 
 [history]
-persistence = "none"
+persistence = "${extras?.resumeSessions ? 'save-all' : 'none'}"
 
 [features]
 shell_tool = ${native ? 'true' : 'false'}

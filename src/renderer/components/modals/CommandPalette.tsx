@@ -9,6 +9,7 @@ import type {
 import { activeSession, runInActive } from '../../lib/input'
 import { clearTerminal, focusTerminal, getTerminalSelection, openTmuxPicker } from '../../lib/terms'
 import { getEditorSelection } from '../../lib/editor-registry'
+import { openAgentHistory } from '../../lib/agent-history-ui'
 import { askAgentAboutSelection } from '../../lib/agent-selection'
 import {
   applyPlaceholders,
@@ -470,6 +471,12 @@ export default function CommandPalette({
         available: !!onAgents
       },
       {
+        id: 'agent-history',
+        title: 'Agent history',
+        subtitle: 'Browse, verify memory, and resume saved AI agent sessions',
+        kw: 'agent history sessions memory resume transcript'
+      },
+      {
         id: 'ask-agent',
         title: 'Ask agent about this',
         subtitle: 'Send the terminal or editor selection to this pane’s agent',
@@ -753,6 +760,9 @@ export default function CommandPalette({
           break
         case 'agents':
           onAgents?.()
+          break
+        case 'agent-history':
+          openAgentHistory()
           break
         case 'ask-agent': {
           const sid = activeId

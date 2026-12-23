@@ -8,6 +8,7 @@ import {
   type AgentDelegateRequest,
   type AgentDelegateResult,
   type AgentEffort,
+  type AgentHistoryFilter,
   type AgentListEntry,
   type AgentBridgeStatus,
   type AgentOpenOpts,
@@ -27,6 +28,7 @@ import { buildAgentHandoffPrompt } from '../mcp/tools-agent'
 import { Policy } from '../mcp/policy'
 import * as approvalRules from '../agent/approval-rules'
 import * as bridgeActivity from '../agent/bridge-activity'
+import { AgentHistoryStore } from '../agent/session-history'
 import {
   buildAgentsMd,
   deriveAgentSessionId,
@@ -75,6 +77,14 @@ interface AgentSession {
   /** Disposers for the SSH status + PTY exit subscriptions. */
   sshDispose?: () => void
   ptyDispose?: () => void
+  /** Disposer for history activity/output recording. */
+  historyDispose?: () => void
+  /** Persistent history session record id bound to this live run. */
+  historyId?: string
+  /** True if this launch resumed prior memory or a native transcript. */
+  resumedFromHistory?: boolean
+  /** Short memory status note returned on attach/reuse. */
+  memoryHint?: string
   /** Set when the agent PTY exits; drives auto-restart on SSH reconnect. */
   agentExited: boolean
   /** Last launch opts (for the auto-restart-after-reconnect path). */
@@ -193,6 +203,45 @@ export function registerAgentIpc(
   sweepStaleAgentTempDirs()
 
   const sessions = new Map<string, AgentSession>()
+  let historyNotifyTimer: ReturnType<typeof setTimeout> | undefined
+  const scheduleHistoryNotify = () => {
+    if (historyNotifyTimer) return
+    historyNotifyTimer = setTimeout(() => {
+      historyNotifyTimer = undefined
+      broadcast(IPC.agentHistoryChanged)
+    }, 150)
+  }
+  const historyStore = new AgentHistoryStore({
+    baseDir: app.getPath('userData'),
+    nativeSessionDir: join(app.getPath('userData'), 'agent-sessions'),
+    onChanged: scheduleHistoryNotify
+  })
+
+  ipcMain.handle(IPC.agentHistoryList, (_e, filter?: AgentHistoryFilter) =>
+    historyStore.list(filter)
+  )
+  ipcMain.handle(IPC.agentHistoryGet, (_e, id: string) =>
+    typeof id === 'string' && id ? historyStore.get(id) : null
+  )
+  ipcMain.handle(IPC.agentHistoryRename, (_e, id: string, title: string) =>
+    typeof id === 'string' && typeof title === 'string' ? historyStore.rename(id, title) : null
+  )
+  ipcMain.handle(
+    IPC.agentHistoryDelete,
+    (_e, id: string, opts?: { deleteNative?: boolean }) =>
+      typeof id === 'string' && id ? historyStore.delete(id, opts) : false
+  )
+  ipcMain.on(IPC.agentHistoryRecordPrompt, (_e, sessionId: string, prompt: string) => {
+    if (typeof sessionId !== 'string' || typeof prompt !== 'string') return
+    const sess = sessions.get(sessionId)
+    if (!sess?.historyId) return
+    historyStore.appendEntry(sess.historyId, {
+      kind: 'user_prompt',
+      role: 'user',
+      text: prompt
+    })
+  })
+
   interface PendingConfirm {
     sessionId: string
     resolve: (outcome: ConfirmOutcome) => void
@@ -369,8 +418,11 @@ export function registerAgentIpc(
     }
     s.sshDispose?.()
     s.ptyDispose?.()
+    s.historyDispose?.()
     s.sshDispose = undefined
     s.ptyDispose = undefined
+    s.historyDispose = undefined
+    if (s.historyId) historyStore.markInactive(s.historyId)
     try {
       pty.kill(s.ptyId)
     } catch {
@@ -649,6 +701,13 @@ export function registerAgentIpc(
     pty.input(target.ptyId, trimmed)
     await sleep(80)
     pty.input(target.ptyId, '\r')
+    if (target.historyId) {
+      historyStore.appendEntry(target.historyId, {
+        kind: 'user_prompt',
+        role: 'user',
+        text: trimmed
+      })
+    }
   }
 
   // Live cwd updates from the renderer's OSC 7 tracking. Fire-and-forget: a
@@ -685,7 +744,10 @@ export function registerAgentIpc(
           return {
             ptyId: existing.ptyId,
             mcpUrl: bridge.mcpUrl ?? '',
-            reused: true
+            reused: true,
+            historyId: existing.historyId,
+            resumedFromHistory: existing.resumedFromHistory,
+            memoryHint: existing.memoryHint
           }
         }
       }
@@ -753,27 +815,66 @@ export function registerAgentIpc(
     const spawnCwd = isLocal
       ? resolveLocalSpawnCwd(cwds.get(opts.sessionId) ?? opts.cwd)
       : undefined
+    const profile = isLocal ? undefined : ssh.getProfile(opts.sessionId)
+    const defaultMemoryKey = isLocal
+      ? deriveLocalAgentSessionId(spawnCwd)
+      : deriveAgentSessionId(opts.sessionId, profile)
+    const hostLabel = isLocal
+      ? 'local'
+      : profile
+        ? `${profile.username}@${profile.host}${profile.port && profile.port !== 22 ? `:${profile.port}` : ''}`
+        : context.hostname || opts.title || 'remote'
+    const resumePref = opts.preferences?.resumeSessions !== false
+    const effectiveResume = Boolean(opts.resumeHistoryId || (resumePref && !opts.freshSession))
+    const historyPrep = historyStore.prepareLaunch({
+      liveSessionId: opts.sessionId,
+      kind: opts.kind,
+      sessionKind: isLocal ? 'local' : 'remote',
+      defaultMemoryKey,
+      hostLabel,
+      connectionId: profile?.id,
+      cwd: isLocal ? spawnCwd : (cwds.get(opts.sessionId) ?? opts.cwd),
+      model: opts.model ?? opts.preferences?.model,
+      initialPrompt: opts.initialPrompt,
+      resumeSessions: effectiveResume,
+      resumeHistoryId: opts.resumeHistoryId,
+      freshSession: opts.freshSession
+    })
+    const localSystemPrompt = isLocal
+      ? [
+          buildLocalNativeMd(context, {
+            cwd: spawnCwd,
+            browserTools: browserOn,
+            agentHandoff: handoffOn,
+            toolPrefix: localBrowserToolPrefix(opts.kind)
+          }),
+          historyPrep.continuityBrief
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+      : undefined
+    const effectivePreferences =
+      opts.preferences && opts.resumeHistoryId
+        ? { ...opts.preferences, resumeSessions: true }
+        : opts.preferences
     const extras: AgentLaunchExtras = {
       model: opts.model,
-      preferences: opts.preferences,
+      preferences: effectivePreferences,
       effort: opts.effort,
       initialPrompt: opts.initialPrompt,
-      resumeSessions: opts.preferences?.resumeSessions !== false,
+      resumeSessions: effectiveResume,
       ...(isLocal
         ? {
             nativeLocal: true,
             spawnCwd,
-            appendSystemPrompt: buildLocalNativeMd(context, {
-              cwd: spawnCwd,
-              browserTools: browserOn,
-              agentHandoff: handoffOn,
-              toolPrefix: localBrowserToolPrefix(opts.kind)
-            })
+            appendSystemPrompt: localSystemPrompt
           }
         : {})
     }
-    const remoteBriefing = (builder: typeof buildAgentsMd) =>
-      builder(context, airGapped, cwds.get(opts.sessionId))
+    const remoteBriefing = (builder: typeof buildAgentsMd) => {
+      const base = builder(context, airGapped, cwds.get(opts.sessionId))
+      return historyPrep.continuityBrief ? `${base}\n\n${historyPrep.continuityBrief}` : base
+    }
     const bridge = new McpBridge(
       {
         sessionId: opts.sessionId,
@@ -816,14 +917,12 @@ export function registerAgentIpc(
     )
 
     let spec: Awaited<ReturnType<typeof prepareAgentLaunch>> | undefined
+    let historyDispose: (() => void) | undefined
     try {
       const info = await bridge.start()
-      const profile = isLocal ? undefined : ssh.getProfile(opts.sessionId)
-      const persistentSessionId = isLocal
-        ? deriveLocalAgentSessionId(spawnCwd)
-        : deriveAgentSessionId(opts.sessionId, profile)
+      const persistentSessionId = historyPrep.nativeSessionId
       const piOpts = {
-        preferences: opts.preferences,
+        preferences: effectivePreferences,
         sessionDir: join(app.getPath('userData'), 'agent-sessions'),
         sessionId: persistentSessionId,
         ...extras,
@@ -999,6 +1098,60 @@ export function registerAgentIpc(
         })
       })
 
+      const historyId = historyPrep.session.id
+      historyStore.appendEntry(historyId, {
+        kind: 'system',
+        role: 'system',
+        text: historyPrep.resumedFromHistory
+          ? `Resumed ${opts.kind} agent in ${hostLabel}${
+              (isLocal ? spawnCwd : cwds.get(opts.sessionId))
+                ? ` (${isLocal ? spawnCwd : cwds.get(opts.sessionId)})`
+                : ''
+            }`
+          : `Started ${opts.kind} agent in ${hostLabel}${
+              (isLocal ? spawnCwd : cwds.get(opts.sessionId))
+                ? ` (${isLocal ? spawnCwd : cwds.get(opts.sessionId)})`
+                : ''
+            }`
+      })
+      if (opts.initialPrompt?.trim()) {
+        historyStore.appendEntry(historyId, {
+          kind: 'user_prompt',
+          role: 'user',
+          text: opts.initialPrompt
+        })
+      }
+
+      const outputRecorder = historyStore.createOutputRecorder(historyId)
+      const offPtyData = pty.addDataListener(ptyId, (chunk: string) => outputRecorder.push(chunk))
+      const offActivity = bridgeActivity.on(opts.sessionId, (entry) => {
+        if (entry.kind === 'tool_call') {
+          historyStore.appendEntry(historyId, {
+            kind: 'tool_call',
+            role: 'tool',
+            tool: entry.tool,
+            ok: entry.ok,
+            durationMs: entry.durationMs,
+            text: entry.detail || entry.tool || 'tool call',
+            ts: entry.ts
+          })
+        } else if (entry.kind === 'approval_request' || entry.kind === 'approval_outcome') {
+          historyStore.appendEntry(historyId, {
+            kind: 'approval',
+            role: 'system',
+            tool: entry.tool,
+            ok: entry.ok,
+            text: `${entry.kind === 'approval_request' ? 'Approval requested' : 'Approval decision'}: ${entry.detail}`,
+            ts: entry.ts
+          })
+        }
+      })
+      historyDispose = () => {
+        offPtyData()
+        offActivity()
+        outputRecorder.dispose()
+      }
+
       sessions.set(opts.sessionId, {
         bridge,
         ptyId,
@@ -1007,12 +1160,30 @@ export function registerAgentIpc(
         lastContext: context,
         sshDispose,
         ptyDispose,
+        historyDispose,
+        historyId,
+        resumedFromHistory: historyPrep.resumedFromHistory,
+        memoryHint: historyPrep.memoryHint,
         agentExited: false,
-        lastOpts: { ...opts, initialPrompt: undefined },
+        lastOpts: {
+          ...opts,
+          initialPrompt: undefined,
+          freshSession: undefined,
+          resumeHistoryId: historyId
+        },
         promptDelivered: spec.promptDelivered
       })
-      return { ptyId, mcpUrl: info.url, promptDelivered: spec.promptDelivered }
+      return {
+        ptyId,
+        mcpUrl: info.url,
+        promptDelivered: spec.promptDelivered,
+        historyId,
+        resumedFromHistory: historyPrep.resumedFromHistory,
+        memoryHint: historyPrep.memoryHint
+      }
     } catch (err) {
+      historyDispose?.()
+      historyStore.markInactive(historyPrep.session.id)
       // Partial failure cleanup: the bridge may be listening, the launch
       // spec may have written a temp dir, the PTY may not have spawned.
       // Tear down everything we actually created so retries don't pile up
@@ -1171,6 +1342,10 @@ export function registerAgentIpc(
 
   return {
     closeAll: async () => {
+      if (historyNotifyTimer) {
+        clearTimeout(historyNotifyTimer)
+        historyNotifyTimer = undefined
+      }
       for (const requestId of [...handoffWaiters.keys()]) {
         rejectHandoffWaiter(requestId, new Error('DevTerm is closing local agent handoffs.'))
       }

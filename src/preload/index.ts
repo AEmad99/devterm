@@ -185,6 +185,15 @@ const api: DevTermApi = {
     onDelegateRequest: (cb) => subscribe<AgentDelegateRequest>(IPC.agentDelegateRequest, cb),
     ackDelegate: (ack: AgentDelegateAck) => ipcRenderer.send(IPC.agentDelegateAck, ack)
   },
+  agentHistory: {
+    list: (filter) => ipcRenderer.invoke(IPC.agentHistoryList, filter),
+    get: (id) => ipcRenderer.invoke(IPC.agentHistoryGet, id),
+    rename: (id, title) => ipcRenderer.invoke(IPC.agentHistoryRename, id, title),
+    delete: (id, opts) => ipcRenderer.invoke(IPC.agentHistoryDelete, id, opts),
+    recordPrompt: (sessionId, prompt) =>
+      ipcRenderer.send(IPC.agentHistoryRecordPrompt, sessionId, prompt),
+    onChanged: (cb) => subscribe(IPC.agentHistoryChanged, () => cb())
+  },
   performance: {
     snapshot: () => ipcRenderer.invoke(IPC.performanceSnapshot)
   },

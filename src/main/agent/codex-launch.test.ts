@@ -16,10 +16,21 @@ describe('codex launch', () => {
       assert.match(toml, /sandbox_mode = "read-only"/)
       assert.match(toml, /shell_tool = false/)
       assert.match(toml, /\[mcp_servers\.devterm\]/)
+      assert.match(toml, /persistence = "none"/)
       assert.ok(toml.includes(`Bearer ${bridge.token}`))
       assert.match(toml, /http:\/\/127\.0\.0\.1:12345\/mcp/)
       assert.ok(readFileSync(join(spec.cwd, 'AGENTS.md'), 'utf8').includes('remote briefing'))
       assert.deepEqual(spec.args.slice(0, 2), ['--sandbox', 'read-only'])
+    } finally {
+      spec.cleanup()
+    }
+  })
+
+  it('enables Codex history persistence when resumeSessions is true', () => {
+    const spec = prepareCodexLaunch('remote briefing', bridge, { resumeSessions: true })
+    try {
+      const toml = readFileSync(join(spec.env.CODEX_HOME, 'config.toml'), 'utf8')
+      assert.match(toml, /persistence = "save-all"/)
     } finally {
       spec.cleanup()
     }

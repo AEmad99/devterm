@@ -416,6 +416,10 @@ export interface AgentLaunchRequest {
   effort?: AgentEffort
   /** Main-generated request id used to acknowledge a visible handoff launch. */
   requestId?: string
+  /** Resume this saved agent history record on the next launch. */
+  resumeHistoryId?: string
+  /** Start a fresh agent conversation (skipping previous session memory). */
+  freshSession?: boolean
 }
 
 export interface AgentModelInfo {
@@ -503,6 +507,10 @@ export interface AgentOpenOpts {
    * DevTerm Agent settings at launch time.
    */
   browserTools?: boolean
+  /** Explicitly resume a saved agent history session by id. */
+  resumeHistoryId?: string
+  /** Start a brand-new conversation, ignoring prior session memory for this host/folder. */
+  freshSession?: boolean
 }
 
 export interface SSHOpenShellOptions {
@@ -597,6 +605,70 @@ export interface AgentOpenResult {
    * falls back to PTY injection once the TUI is ready.
    */
   promptDelivered?: boolean
+  /** Saved agent history session id attached to this launch. */
+  historyId?: string
+  /** True when prior session memory or native transcript was resumed. */
+  resumedFromHistory?: boolean
+  /** Short human-readable note showing what memory was loaded (or why fresh). */
+  memoryHint?: string
+}
+
+export type AgentHistoryEntryKind =
+  | 'user_prompt'
+  | 'assistant_message'
+  | 'tool_call'
+  | 'approval'
+  | 'summary'
+  | 'output_excerpt'
+  | 'system'
+
+export interface AgentHistoryEntry {
+  id: string
+  ts: number
+  kind: AgentHistoryEntryKind
+  role?: 'user' | 'assistant' | 'tool' | 'system'
+  tool?: string
+  ok?: boolean
+  durationMs?: number
+  text: string
+  source?: 'devterm' | 'native'
+}
+
+export interface AgentHistorySession {
+  id: string
+  title: string
+  customTitle?: boolean
+  kind: AgentKind
+  sessionKind: 'local' | 'remote'
+  memoryKey: string
+  nativeSessionId?: string
+  nativeTranscriptPath?: string
+  connectionId?: string
+  hostLabel: string
+  cwd?: string
+  lastLiveSessionId?: string
+  model?: string
+  createdAt: number
+  updatedAt: number
+  active?: boolean
+  entryCount: number
+  preview?: string
+  summary?: string
+  hasNativeTranscript?: boolean
+}
+
+export interface AgentHistoryDetail {
+  session: AgentHistorySession
+  entries: AgentHistoryEntry[]
+  continuityBrief: string
+}
+
+export interface AgentHistoryFilter {
+  query?: string
+  kind?: AgentKind
+  sessionKind?: 'local' | 'remote'
+  connectionId?: string
+  cwd?: string
 }
 
 /** Snapshot of a running agent session (attach UI without relaunching). */
@@ -849,6 +921,14 @@ export const IPC = {
   agentDelegateRequest: 'agent:delegate-request',
   /** Renderer -> main: acknowledge a delegated session after agent.open starts. */
   agentDelegateAck: 'agent:delegate-ack',
+
+  // Persistent AI agent session history & continuity memory (all 10 agents).
+  agentHistoryList: 'agent-history:list',
+  agentHistoryGet: 'agent-history:get',
+  agentHistoryRename: 'agent-history:rename',
+  agentHistoryDelete: 'agent-history:delete',
+  agentHistoryRecordPrompt: 'agent-history:record-prompt',
+  agentHistoryChanged: 'agent-history:changed',
 
   // Local-only process telemetry (no analytics or network reporting).
   performanceSnapshot: 'performance:snapshot',
@@ -1200,6 +1280,15 @@ export interface DevTermApi {
     onDelegateRequest(cb: (request: AgentDelegateRequest) => void): () => void
     /** A delegated AgentPane reports that its agent.open call started or failed. */
     ackDelegate(ack: AgentDelegateAck): void
+  }
+  /** Persistent AI agent session history, transcripts, and continuity memory. */
+  agentHistory: {
+    list(filter?: AgentHistoryFilter): Promise<AgentHistorySession[]>
+    get(id: string): Promise<AgentHistoryDetail | null>
+    rename(id: string, title: string): Promise<AgentHistorySession | null>
+    delete(id: string, opts?: { deleteNative?: boolean }): Promise<boolean>
+    recordPrompt(sessionId: string, prompt: string): void
+    onChanged(cb: () => void): () => void
   }
   performance: {
     snapshot(): Promise<PerformanceSnapshot>

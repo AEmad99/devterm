@@ -4,6 +4,8 @@ import FileExplorer from './components/files/FileExplorer'
 import ConfirmActionModal from './components/modals/ConfirmActionModal'
 import ConfirmDialog from './components/common/ConfirmDialog'
 import AgentsOverviewModal from './components/agent/AgentsOverviewModal'
+import AgentHistoryPanel from './components/agent/AgentHistoryPanel'
+import { onOpenAgentHistory } from './lib/agent-history-ui'
 import { IconClose } from './components/common/Icons'
 import Splitter from './components/common/Splitter'
 import NewTerminalModal from './components/terminal/NewTerminalModal'
@@ -214,6 +216,7 @@ export default function App() {
   const [infoNotice, setInfoNotice] = useState<{ title: string; message: string } | null>(null)
   const [dragOverGroup, setDragOverGroup] = useState<string | null>(null)
   const [library, setLibrary] = useState<LibraryId | null>(null)
+  const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null)
   // Each side panel remembers its own width (drag-resized), kept in localStorage
   // so it survives a relaunch. Files starts narrower; forms need the wider default.
   const [libraryWidths, setLibraryWidths] =
@@ -232,6 +235,14 @@ export default function App() {
   const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
 
   useEffect(() => window.devterm.app.onNotice((message) => toast(message, 'err')), [])
+  useEffect(
+    () =>
+      onOpenAgentHistory((historyId) => {
+        setLibrary('agents')
+        setSelectedHistoryId(historyId ?? null)
+      }),
+    []
+  )
 
   useEffect(() => {
     window.devterm.localContext().then(setLocal)
@@ -944,6 +955,12 @@ export default function App() {
               )}
               {library === 'workspaces' && <WorkspacesManager onLaunch={() => setLibrary(null)} />}
               {library === 'snippets' && <SnippetsManager onRun={() => setLibrary(null)} />}
+              {library === 'agents' && (
+                <AgentHistoryPanel
+                  selectedId={selectedHistoryId}
+                  onSelectId={setSelectedHistoryId}
+                />
+              )}
             </aside>
             <Splitter
               direction="horizontal"

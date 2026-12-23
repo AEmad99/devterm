@@ -15,6 +15,7 @@ import {
 } from '../../lib/attention'
 import { useBridgeActivity } from '../../lib/bridge-activity'
 import { AGENT_BRIDGE_POLICY, agentKindLabel, injectAgentPrompt } from '../../lib/agent-ui'
+import { openAgentHistory, startFreshAgentSession } from '../../lib/agent-history-ui'
 import { getTheme, xtermTheme } from '../../lib/themes'
 import { toast } from '../../store/toasts'
 
@@ -100,6 +101,8 @@ export default function AgentPane({
   const [bridgeMessage, setBridgeMessage] = useState<string | undefined>()
   const [mcpUrl, setMcpUrl] = useState<string | undefined>()
   const [lastHeartbeatAt, setLastHeartbeatAt] = useState<number | undefined>()
+  const [historyId, setHistoryId] = useState<string | undefined>()
+  const [memoryHint, setMemoryHint] = useState<string | undefined>()
   const [localRestartNonce, setLocalRestartNonce] = useState(0)
   // The main window's AgentPane restarts via the session store (so the pane
   // cluster and agent overview can trigger it); the floating window keeps a
@@ -263,12 +266,14 @@ export default function AgentPane({
           cols: term.cols,
           rows: term.rows,
           forceRestart,
-          initialPrompt: launch?.prompt,
+          initialPrompt: launch?.prompt || undefined,
           model: launch?.model,
           effort: launch?.effort,
           title: live?.title,
           sessionKind: isLocal ? 'local' : 'remote',
-          browserTools: useSettings.getState().agentPreferences.browserTools !== false
+          browserTools: useSettings.getState().agentPreferences.browserTools !== false,
+          resumeHistoryId: launch?.resumeHistoryId,
+          freshSession: launch?.freshSession
         })
         ptyId = opened.ptyId
         const url = opened.mcpUrl
@@ -288,6 +293,8 @@ export default function AgentPane({
           useSessions.getState().setAgentStartError(sessionId, undefined)
         }
         setMcpUrl(url)
+        setHistoryId(opened.historyId)
+        setMemoryHint(opened.memoryHint)
         setBridge((cur) => (cur === 'connecting' ? (reused ? 'connected' : 'listening') : cur))
         if (reused) {
           term.write(
@@ -322,6 +329,9 @@ export default function AgentPane({
               ? `\x1b[90m${toolNote}${url ? ` | browser MCP: ${url}` : ''}\x1b[0m\r\n`
               : `\x1b[90mMCP bridge: ${url} | agent: ${kind} (${toolNote})\x1b[0m\r\n`
           )
+          if (opened.memoryHint) {
+            term.write(`\x1b[90m${opened.memoryHint}\x1b[0m\r\n`)
+          }
         }
         const attention = createIdleChime({
           sessionId,
@@ -501,6 +511,7 @@ export default function AgentPane({
     !sshReconnectInProgress
   const statusTitle = [
     bridgeMessage,
+    memoryHint,
     mcpUrl,
     lastHeartbeatAt
       ? `Last heartbeat: ${new Date(lastHeartbeatAt).toLocaleTimeString()}`
@@ -535,7 +546,28 @@ export default function AgentPane({
             Restart
           </button>
         )}
-        {toolbar && <div className="agent-status-toolbar">{toolbar}</div>}
+        {mirrorToStore && (
+          <div className="agent-status-toolbar">
+            <button
+              type="button"
+              className="agent-restart"
+              title="Open Agent History to inspect transcripts, verify memory, or resume another session"
+              onClick={() => openAgentHistory(historyId)}
+            >
+              History
+            </button>
+            <button
+              type="button"
+              className="agent-restart"
+              title="Start a brand-new conversation (previous session stays saved in Agent History)"
+              onClick={() => void startFreshAgentSession(sessionId, kind)}
+            >
+              New
+            </button>
+            {toolbar}
+          </div>
+        )}
+        {!mirrorToStore && toolbar && <div className="agent-status-toolbar">{toolbar}</div>}
       </div>
       <div className="terminal-host agent-host" ref={hostRef} />
     </div>

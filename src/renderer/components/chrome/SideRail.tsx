@@ -3,6 +3,7 @@ import Tooltip from '../common/Tooltip'
 import {
   IconFolder,
   IconGroup,
+  IconHistory,
   IconKeyboard,
   IconRemote,
   IconSettings,
@@ -18,7 +19,8 @@ const ITEMS: { id: LibraryId; label: string; icon: typeof IconFolder }[] = [
   { id: 'files', label: 'Files', icon: IconFolder },
   { id: 'connections', label: 'Connections', icon: IconRemote },
   { id: 'workspaces', label: 'Workspaces', icon: IconGroup },
-  { id: 'snippets', label: 'Snippets', icon: IconSnippet }
+  { id: 'snippets', label: 'Snippets', icon: IconSnippet },
+  { id: 'agents', label: 'Agent History', icon: IconHistory }
 ]
 
 /**

@@ -3,6 +3,19 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## 1.7.0 — 2026-12-23
+
+### Added
+
+- **Agent History panel** in the left side rail (and via the Command Palette → **Agent history**): search and filter saved AI agent sessions across all 10 agents (`All` / `Local` / `Remote`), inspect merged transcripts and MCP tool calls/approvals (`All` / `Messages` / `Tools` / `Notes`), preview the exact continuity brief injected on resume, rename sessions inline, delete old records (with optional native transcript removal), and **Resume** sessions directly in a local folder or saved SSH connection pane.
+- **DevTerm-managed session memory across all 10 agents** (`src/main/agent/session-history.ts`): persists `userData/agent-history.json` and per-session logs in `userData/agent-history-logs/` with secret redaction and ANSI-stripped output excerpts, discovers and parses native Pi / DevTerm Agent JSONL transcripts under `userData/agent-sessions/`, and injects a concise continuity brief into both local and remote launches when resuming so every agent recalls prior prompts, actions, and findings.
+- **History & New controls in Agent panes**: each agent pane now shows a startup memory hint confirming whether prior memory was resumed (or started fresh) alongside quick **History** and **New** buttons in the status bar. Prompts injected via DevTerm UI and local agent handoffs are recorded automatically.
+
+### Fixed
+
+- Codex sessions now enable `[history] persistence = "save-all"` when **Resume conversations** is enabled instead of always writing `persistence = "none"`.
+- SSH reconnect auto-restarts preserve `resumeHistoryId` so reconnections continue the same saved session record instead of creating a new entry.
+
 ## 1.6.11 — 2026-12-22
 
 ### Fixed

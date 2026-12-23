@@ -5424,3 +5424,297 @@
   justify-content: flex-end;
   margin-top: 10px;
 }
+
+/* --- Agent history side-rail panel (AgentHistoryPanel) --- */
+.agent-history-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: 8px;
+}
+.ah-surface-tabs,
+.ah-entry-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ah-list-scroll,
+.ah-transcript {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.ah-session-list,
+.ah-entry-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ah-session-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.ah-session-row:hover {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+.ah-session-row.is-live {
+  border-color: color-mix(in srgb, var(--tab-status-ok, #34d399) 45%, var(--border));
+}
+.ah-session-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ah-session-title,
+.ah-meta-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-200);
+  font-weight: 600;
+  color: var(--fg);
+  min-width: 0;
+}
+.ah-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ah-kind-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.ah-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.ah-badge.is-live {
+  color: var(--tab-status-ok, #34d399);
+  background: color-mix(in srgb, var(--tab-status-ok, #34d399) 16%, transparent);
+}
+.ah-session-meta,
+.ah-meta-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.ah-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ah-mono {
+  font-family: var(--mono, monospace);
+}
+.ah-mem-tag {
+  color: var(--tab-status-ok, #34d399);
+  font-weight: 600;
+}
+.ah-session-preview {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ah-session-actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.ah-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ah-back-btn {
+  font-weight: 600;
+}
+.ah-meta-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+.ah-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ah-rename-form .text-input {
+  flex: 1;
+  min-width: 0;
+}
+.ah-memory-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ah-memory-pill {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--hover);
+}
+.ah-memory-pill.is-ok {
+  color: var(--tab-status-ok, #34d399);
+  background: color-mix(in srgb, var(--tab-status-ok, #34d399) 14%, transparent);
+}
+.ah-brief-preview {
+  margin: 0;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.ah-delete-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  font-size: 12px;
+}
+.ah-delete-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.ah-delete-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.ah-entry {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 8px;
+  background: var(--panel-2);
+}
+.ah-entry.kind-user_prompt {
+  border-left: 3px solid var(--accent);
+}
+.ah-entry.kind-assistant_message {
+  border-left: 3px solid var(--tab-status-ok, #34d399);
+}
+.ah-entry.kind-summary {
+  border-left: 3px solid var(--tab-status-warn, #f59e0b);
+}
+.ah-entry.is-error {
+  border-left: 3px solid var(--danger);
+}
+.ah-entry-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.ah-entry-role {
+  font-weight: 700;
+  color: var(--fg);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.ah-entry-src {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.ah-entry-err {
+  color: var(--danger);
+  font-weight: 700;
+}
+.ah-entry-ts {
+  margin-left: auto;
+  font-family: var(--mono, monospace);
+}
+.ah-entry-text {
+  margin: 0;
+  font-family: var(--mono, monospace);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.ah-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 28px 14px;
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--fs-200);
+}
+.ah-empty-hint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  max-width: 280px;
+}
+

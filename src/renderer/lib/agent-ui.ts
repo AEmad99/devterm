@@ -40,6 +40,8 @@ export async function ensureAgent(opts: {
    * omitted, so callers never need to care.
    */
   sessionKind?: 'local' | 'remote'
+  resumeHistoryId?: string
+  freshSession?: boolean
 }): Promise<AgentOpenResult> {
   const preferences = useSettings.getState().agentPreferences
   const mode = opts.mode ?? AGENT_BRIDGE_POLICY
@@ -59,7 +61,9 @@ export async function ensureAgent(opts: {
     effort: opts.effort,
     title: opts.title,
     sessionKind,
-    browserTools: useSettings.getState().agentPreferences.browserTools !== false
+    browserTools: useSettings.getState().agentPreferences.browserTools !== false,
+    resumeHistoryId: opts.resumeHistoryId,
+    freshSession: opts.freshSession
   })
   useSessions.getState().setAgentUi(opts.sessionId, {
     mode: opts.uiMode,
@@ -180,6 +184,7 @@ export async function injectAgentPrompt(
   window.devterm.pty.input(ptyId, trimmed)
   await sleep(80)
   window.devterm.pty.input(ptyId, '\r')
+  window.devterm.agentHistory.recordPrompt(sessionId, trimmed)
 }
 
 export async function setAgentUiMode(
