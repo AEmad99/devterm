@@ -12,6 +12,7 @@ import {
   windowsCandidates
 } from './resolve-cli'
 import { buildAntigravityMd } from './context'
+import { scrubJsonMcpEntry } from './workspace-dirs'
 
 /** Map DevTerm effort levels onto agy's `--effort` (low | medium | high). */
 export function antigravityEffort(value: unknown): AgentEffort | undefined {
@@ -258,24 +259,18 @@ export async function prepareAntigravityLaunch(
   extras?: AgentLaunchExtras,
   options?: { globalConfigPath?: string | null }
 ): Promise<AgentLaunchSpec> {
-  const overlay = mkdtempSync(join(tmpdir(), 'devterm-antigravity-'))
-  if (!extras?.nativeLocal) {
-    writeFileSync(join(overlay, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
-  } else if (extras.appendSystemPrompt) {
-    writeFileSync(join(overlay, 'DEVTERM.md'), extras.appendSystemPrompt, { mode: 0o600 })
+  const persistent = Boolean(extras?.dataRoot && (extras.workspaceDir || extras.nativeLocal))
+  let overlay: string | undefined
+  let workspaceRoot: string | undefined
+
+  if (persistent) {
+    workspaceRoot = extras?.nativeLocal ? undefined : extras?.workspaceDir
+  } else {
+    overlay = mkdtempSync(join(tmpdir(), 'devterm-antigravity-'))
+    workspaceRoot = overlay
   }
 
-  // Official schema using `serverUrl`.
   const officialJson = JSON.stringify(buildAntigravityMcpConfig(bridge), null, 2)
-  const agentsDir = join(overlay, '.agents')
-  mkdirSync(agentsDir, { recursive: true })
-  writeFileSync(join(agentsDir, 'mcp_config.json'), officialJson, { mode: 0o600 })
-
-  const legacyCliDir = join(overlay, '.antigravitycli')
-  mkdirSync(legacyCliDir, { recursive: true })
-  writeFileSync(join(legacyCliDir, 'mcp_config.json'), officialJson, { mode: 0o600 })
-
-  // Keep legacy overlay paths with both `serverUrl` and `url` for older builds.
   const compatJson = JSON.stringify(
     {
       mcpServers: {
@@ -291,14 +286,41 @@ export async function prepareAntigravityLaunch(
     null,
     2
   )
-  const antiDir = join(overlay, '.antigravity')
-  mkdirSync(antiDir, { recursive: true })
-  writeFileSync(join(antiDir, 'mcp.json'), compatJson, { mode: 0o600 })
-  writeFileSync(join(overlay, 'mcp.json'), compatJson, { mode: 0o600 })
+
+  const workspaceMcpPaths: string[] = []
+  if (workspaceRoot) {
+    if (!extras?.nativeLocal) {
+      writeFileSync(join(workspaceRoot, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
+    } else if (extras.appendSystemPrompt) {
+      writeFileSync(join(workspaceRoot, 'DEVTERM.md'), extras.appendSystemPrompt, { mode: 0o600 })
+    }
+
+    const agentsDir = join(workspaceRoot, '.agents')
+    mkdirSync(agentsDir, { recursive: true })
+    const agentsMcp = join(agentsDir, 'mcp_config.json')
+    writeFileSync(agentsMcp, officialJson, { mode: 0o600 })
+    workspaceMcpPaths.push(agentsMcp)
+
+    const legacyCliDir = join(workspaceRoot, '.antigravitycli')
+    mkdirSync(legacyCliDir, { recursive: true })
+    const legacyCliMcp = join(legacyCliDir, 'mcp_config.json')
+    writeFileSync(legacyCliMcp, officialJson, { mode: 0o600 })
+    workspaceMcpPaths.push(legacyCliMcp)
+
+    const antiDir = join(workspaceRoot, '.antigravity')
+    mkdirSync(antiDir, { recursive: true })
+    const antiMcp = join(antiDir, 'mcp.json')
+    writeFileSync(antiMcp, compatJson, { mode: 0o600 })
+    workspaceMcpPaths.push(antiMcp)
+
+    const rootMcp = join(workspaceRoot, 'mcp.json')
+    writeFileSync(rootMcp, compatJson, { mode: 0o600 })
+    workspaceMcpPaths.push(rootMcp)
+  }
 
   // Register globally so both native-local sessions (cwd = operator folder) and
-  // untrusted temp remote overlays see `devterm` immediately (including older
-  // `agy` installs that still read legacy config paths).
+  // remote workspaces see `devterm` immediately (including older `agy` installs
+  // that still read legacy config paths).
   const globalPaths =
     options?.globalConfigPath === null
       ? []
@@ -312,8 +334,6 @@ export async function prepareAntigravityLaunch(
 
   // A positional prompt starts an INTERACTIVE session with that initial input
   // (only `-p`/`--prompt` is headless) — so the handoff task travels on argv.
-  // `--model` takes the model slug/display name for this session; `--effort`
-  // takes low | medium | high.
   const args: string[] = []
   const model = extras?.model?.trim()
   if (model) args.push('--model', model)
@@ -326,22 +346,27 @@ export async function prepareAntigravityLaunch(
       args.push(prompt)
       promptDelivered = true
     }
-    // Oversized prompts stay out of argv (CreateProcess command-line cap) and
-    // are typed into the TUI by the renderer's PTY injection fallback.
   }
 
   return {
     bin: await resolveAntigravityBin(),
     args,
-    cwd: extras?.spawnCwd || overlay,
+    cwd: extras?.spawnCwd || workspaceRoot || homedir(),
     env: {},
     promptDelivered,
     cleanup: () => {
       cleanupGlobal()
-      try {
-        rmSync(overlay, { recursive: true, force: true })
-      } catch {
-        /* ignore */
+      if (persistent) {
+        for (const p of workspaceMcpPaths) {
+          scrubJsonMcpEntry(p, 'devterm', bridge.url, { removeIfEmpty: true })
+        }
+      }
+      if (overlay) {
+        try {
+          rmSync(overlay, { recursive: true, force: true })
+        } catch {
+          /* ignore */
+        }
       }
     }
   }

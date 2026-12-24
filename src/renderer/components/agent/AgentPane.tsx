@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import type { AgentBridgeStatus, AgentKind, PolicyMode } from '@shared/types'
+import type { AgentBridgeStatus, AgentExecutionMode, AgentKind, PolicyMode } from '@shared/types'
 import { useSessions } from '../../store/sessions'
 import { useSettings } from '../../store/settings'
 import { fitNow, fitSoon } from '../../lib/fit'
@@ -16,8 +16,16 @@ import {
 import { useBridgeActivity } from '../../lib/bridge-activity'
 import { AGENT_BRIDGE_POLICY, agentKindLabel, injectAgentPrompt } from '../../lib/agent-ui'
 import { openAgentHistory, startFreshAgentSession } from '../../lib/agent-history-ui'
+import { createPromptInputCapture } from '../../lib/prompt-capture'
 import { getTheme, xtermTheme } from '../../lib/themes'
 import { toast } from '../../store/toasts'
+
+const ANSI_STRIP_RE =
+  /\x1b\][^\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<=>]*[!-/]*[@-~]|[\x00-\x1f\x7f]/g
+
+function hasPrintableOutput(chunk: string): boolean {
+  return chunk.replace(ANSI_STRIP_RE, '').trim().length > 0
+}
 
 /** Live state of the agent's link to this host (what the status pill reflects). */
 type BridgeState = AgentBridgeStatus['state'] | 'connecting' | 'exited'
@@ -103,6 +111,8 @@ export default function AgentPane({
   const [lastHeartbeatAt, setLastHeartbeatAt] = useState<number | undefined>()
   const [historyId, setHistoryId] = useState<string | undefined>()
   const [memoryHint, setMemoryHint] = useState<string | undefined>()
+  const [ptyAlive, setPtyAlive] = useState(false)
+  const [executionMode, setExecutionMode] = useState<AgentExecutionMode>('local-bridge')
   const [localRestartNonce, setLocalRestartNonce] = useState(0)
   // The main window's AgentPane restarts via the session store (so the pane
   // cluster and agent overview can trigger it); the floating window keeps a
@@ -177,6 +187,8 @@ export default function AgentPane({
     setBridgeMessage(undefined)
     setMcpUrl(undefined)
     setLastHeartbeatAt(undefined)
+    setPtyAlive(false)
+    setExecutionMode('local-bridge')
 
     const term = new Terminal({
       fontFamily: 'Cascadia Code, Consolas, "Courier New", monospace',
@@ -257,11 +269,15 @@ export default function AgentPane({
       }
       try {
         const live = useSessions.getState().sessions.find((x) => x.id === sessionId)
+        const prefs = useSettings.getState().agentPreferences
+        const requestedExecutionMode = isLocal
+          ? 'local-bridge'
+          : (launch?.executionMode ?? live?.agentExecutionMode ?? prefs.remoteExecutionMode ?? 'local-bridge')
         const opened = await window.devterm.agent.open({
           sessionId,
           kind,
           mode,
-          preferences: useSettings.getState().agentPreferences,
+          preferences: prefs,
           cwd: live?.cwd,
           cols: term.cols,
           rows: term.rows,
@@ -271,14 +287,17 @@ export default function AgentPane({
           effort: launch?.effort,
           title: live?.title,
           sessionKind: isLocal ? 'local' : 'remote',
-          browserTools: useSettings.getState().agentPreferences.browserTools !== false,
+          browserTools: prefs.browserTools !== false,
           resumeHistoryId: launch?.resumeHistoryId,
-          freshSession: launch?.freshSession
+          freshSession: launch?.freshSession,
+          executionMode: requestedExecutionMode,
+          resumeNativeSessionId: launch?.resumeNativeSessionId
         })
         ptyId = opened.ptyId
         const url = opened.mcpUrl
         const reused = opened.reused
         const promptDelivered = opened.promptDelivered
+        const activeExecMode: AgentExecutionMode = opened.executionMode ?? requestedExecutionMode
         resizeGate.seed(term.cols, term.rows)
         if (disposed) {
           acknowledge(false, 'The delegated agent pane was closed before it could start.')
@@ -288,46 +307,75 @@ export default function AgentPane({
         }
         acknowledge(true)
         if (mirrorToStore) {
-          setAgentUi(sessionId, { kind, policyMode: mode, ptyId })
+          setAgentUi(sessionId, { kind, policyMode: mode, ptyId, executionMode: activeExecMode })
           setAgentExited(sessionId, false)
           useSessions.getState().setAgentStartError(sessionId, undefined)
         }
         setMcpUrl(url)
         setHistoryId(opened.historyId)
         setMemoryHint(opened.memoryHint)
-        setBridge((cur) => (cur === 'connecting' ? (reused ? 'connected' : 'listening') : cur))
+        setExecutionMode(activeExecMode)
+        if (reused) {
+          setPtyAlive(true)
+          void window.devterm.agent
+            .status(sessionId)
+            .then((st) => {
+              if (disposed || !st) return
+              setBridge(st.bridge.state)
+              setBridgeMessage(st.bridge.message)
+              if (st.bridge.mcpUrl) setMcpUrl(st.bridge.mcpUrl)
+              setLastHeartbeatAt(st.bridge.lastHeartbeatAt)
+              if (st.executionMode) setExecutionMode(st.executionMode)
+            })
+            .catch(() => undefined)
+        } else {
+          setBridge((cur) =>
+            cur === 'connecting'
+              ? activeExecMode === 'remote-native'
+                ? 'connected'
+                : 'listening'
+              : cur
+          )
+        }
         if (reused) {
           term.write(
-            `\x1b[90mReattached to running ${label} agent (MCP: ${url || '…'}).\x1b[0m\r\n`
+            activeExecMode === 'remote-native'
+              ? `\x1b[90mReattached to remote ${label} CLI on host.\x1b[0m\r\n`
+              : `\x1b[90mReattached to running ${label} agent (MCP: ${url || '…'}).\x1b[0m\r\n`
           )
         } else {
-          const toolNote = isLocal
-            ? kind === 'devterm' || kind === 'pi'
-              ? 'native local tools; in-app browser via MCP'
-              : 'native local tools; browser via MCP'
-            : kind === 'devterm'
-              ? 'embedded multi-provider runtime, MCP-only host tools'
-              : kind === 'claude'
-                ? 'local file tools scratch-only'
-                : kind === 'opencode'
-                  ? 'built-in tools off, MCP devterm server'
-                  : kind === 'kimi'
-                    ? 'use mcp__devterm__* tools for host work'
-                    : kind === 'grok'
+          const toolNote =
+            activeExecMode === 'remote-native'
+              ? 'running directly on remote host over SSH'
+              : isLocal
+                ? kind === 'devterm' || kind === 'pi'
+                  ? 'native local tools; in-app browser via MCP'
+                  : 'native local tools; browser via MCP'
+                : kind === 'devterm'
+                  ? 'embedded multi-provider runtime, MCP-only host tools'
+                  : kind === 'claude'
+                    ? 'local file tools scratch-only'
+                    : kind === 'opencode'
                       ? 'built-in tools off, MCP devterm server'
-                      : kind === 'codex'
-                        ? 'built-in tools off, MCP devterm server'
-                        : kind === 'antigravity'
-                          ? 'use mcp__devterm__* tools for host work'
-                          : kind === 'muse'
-                            ? 'Muse --yolo; built-in shell and writes off, MCP devterm server'
-                            : kind === 'cursor'
-                              ? 'Cursor --yolo --approve-mcps; MCP devterm server'
-                              : 'built-in tools off'
+                      : kind === 'kimi'
+                        ? 'use mcp__devterm__* tools for host work'
+                        : kind === 'grok'
+                          ? 'built-in tools off, MCP devterm server'
+                          : kind === 'codex'
+                            ? 'built-in tools off, MCP devterm server'
+                            : kind === 'antigravity'
+                              ? 'use mcp__devterm__* tools for host work'
+                              : kind === 'muse'
+                                ? 'Muse --yolo; built-in shell and writes off, MCP devterm server'
+                                : kind === 'cursor'
+                                  ? 'Cursor --yolo --approve-mcps; MCP devterm server'
+                                  : 'built-in tools off'
           term.write(
-            isLocal
-              ? `\x1b[90m${toolNote}${url ? ` | browser MCP: ${url}` : ''}\x1b[0m\r\n`
-              : `\x1b[90mMCP bridge: ${url} | agent: ${kind} (${toolNote})\x1b[0m\r\n`
+            activeExecMode === 'remote-native'
+              ? `\x1b[90mRemote host CLI: ${kind} (${toolNote})\x1b[0m\r\n`
+              : isLocal
+                ? `\x1b[90m${toolNote}${url ? ` | browser MCP: ${url}` : ''}\x1b[0m\r\n`
+                : `\x1b[90mMCP bridge: ${url} | agent: ${kind} (${toolNote})\x1b[0m\r\n`
           )
           if (opened.memoryHint) {
             term.write(`\x1b[90m${opened.memoryHint}\x1b[0m\r\n`)
@@ -357,8 +405,13 @@ export default function AgentPane({
           }
         })
         cleanups.push(attention.dispose)
+        let seenPrintable = Boolean(reused)
         cleanups.push(
           window.devterm.pty.onData(ptyId, (d) => {
+            if (!seenPrintable && hasPrintableOutput(d)) {
+              seenPrintable = true
+              setPtyAlive(true)
+            }
             // Always feed idle detection, even on the stashed/hidden surface:
             // an agent that finishes while hidden still needs its tab badge.
             attention.feed(d)
@@ -367,6 +420,7 @@ export default function AgentPane({
         )
         cleanups.push(
           window.devterm.pty.onExit(ptyId, ({ exitCode }) => {
+            setPtyAlive(false)
             setBridge('exited')
             setBridgeMessage(`${label} exited with code ${exitCode}`)
             if (mirrorToStore) {
@@ -413,15 +467,22 @@ export default function AgentPane({
             }
           )
         }
+        const promptCapture = createPromptInputCapture((captured) => {
+          window.devterm.agentHistory.recordPrompt(sessionId, captured)
+        })
         const inputDisposable = term.onData((d) => {
           // Only the active surface drives the PTY (avoids double input when
           // a stashed main pane coexists with a floating window).
           if (!activeRef.current) return
           attention.setArmed(true)
           attention.onInput()
+          promptCapture.feed(d)
           window.devterm.pty.input(ptyId, d)
         })
-        cleanups.push(() => inputDisposable.dispose())
+        cleanups.push(() => {
+          promptCapture.reset()
+          inputDisposable.dispose()
+        })
         const ro = new ResizeObserver(() => pushFit())
         ro.observe(host)
         const onWin = () => pushFit()
@@ -481,36 +542,51 @@ export default function AgentPane({
     return () => window.clearTimeout(t)
   }, [active])
 
+  const mcpRejected =
+    bridge === 'listening' && typeof bridgeMessage === 'string' && /^Rejected MCP/i.test(bridgeMessage)
   const pill = hostClosed
     ? { tone: 'down', text: 'Host disconnected' }
-    : bridge === 'connecting'
-      ? { tone: 'busy', text: 'Connecting...' }
-      : bridge === 'starting' || bridge === 'listening'
-        ? { tone: 'busy', text: bridge === 'starting' ? 'Starting bridge' : 'Waiting for agent' }
-        : bridge === 'connected'
-          ? { tone: 'ok', text: isLocal ? 'Local agent' : 'Bridge connected' }
-          : bridge === 'disconnected'
-            ? { tone: 'down', text: 'Bridge disconnected' }
-            : bridge === 'stopped'
-              ? { tone: 'idle', text: 'Bridge stopped' }
-              : bridge === 'exited'
-                ? { tone: 'idle', text: 'Agent exited' }
-                : { tone: 'down', text: 'Failed to start' }
-  // Restart is a recovery action, not a manual control for a healthy agent.
-  // During an SSH reconnect the bridge reports "disconnected" while the main
-  // process is already recovering it; a force restart here would interrupt
-  // that recovery and can strand the agent. Waiting, failed, and exited
-  // states still expose retry because the agent has no live connection there.
+    : executionMode === 'remote-native' && bridge !== 'exited' && bridge !== 'error' && bridge !== 'stopped'
+      ? bridge === 'connecting'
+        ? { tone: 'busy', text: 'Connecting...' }
+        : { tone: 'ok', text: 'Remote CLI' }
+      : bridge === 'connecting'
+        ? { tone: 'busy', text: 'Connecting...' }
+        : bridge === 'starting'
+          ? { tone: 'busy', text: 'Starting bridge' }
+          : bridge === 'listening'
+            ? mcpRejected
+              ? { tone: 'down', text: 'MCP rejected' }
+              : ptyAlive
+                ? isLocal
+                  ? { tone: 'ok', text: 'Local agent' }
+                  : { tone: 'idle', text: 'MCP standby' }
+                : { tone: 'busy', text: 'Starting agent…' }
+            : bridge === 'connected'
+              ? { tone: 'ok', text: isLocal ? 'Local agent' : 'Bridge connected' }
+              : bridge === 'disconnected'
+                ? { tone: 'down', text: 'Bridge disconnected' }
+                : bridge === 'stopped'
+                  ? { tone: 'idle', text: 'Bridge stopped' }
+                  : bridge === 'exited'
+                    ? { tone: 'idle', text: 'Agent exited' }
+                    : { tone: 'down', text: 'Failed to start' }
   const sshReconnectInProgress =
     bridge === 'disconnected' && /^SSH (?:disconnected; )?reconnecting/.test(bridgeMessage ?? '')
+  const healthyStandby = bridge === 'listening' && ptyAlive && !mcpRejected && isLocal
   const canRestart =
     !hostClosed &&
     bridge !== 'connecting' &&
     bridge !== 'starting' &&
     bridge !== 'connected' &&
+    !healthyStandby &&
     !sshReconnectInProgress
   const statusTitle = [
-    bridgeMessage,
+    bridgeMessage && bridge === 'listening' && ptyAlive && !mcpRejected
+      ? isLocal
+        ? 'Local agent running (in-app browser MCP bridge is ready on demand)'
+        : 'Agent running; MCP bridge is listening (some CLIs connect on first tool call or after accepting a workspace trust/login prompt)'
+      : bridgeMessage,
     memoryHint,
     mcpUrl,
     lastHeartbeatAt

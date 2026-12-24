@@ -171,4 +171,96 @@ describe('McpBridge Streamable HTTP compatibility', () => {
       await bridge.stop()
     }
   })
+
+  it('allows loopback Origin headers with valid auth and rejects external Origins', async () => {
+    const bridge = createBridge()
+    const info = await bridge.start()
+    try {
+      const body = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'origin-test', version: '1.0.0' }
+        }
+      })
+
+      const external = await fetch(info.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Origin: 'https://evil.example',
+          Authorization: `Bearer ${info.token}`
+        },
+        body
+      })
+      assert.equal(external.status, 403)
+
+      const loopback = await fetch(info.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Origin: 'http://localhost:5173',
+          Authorization: `Bearer ${info.token}`
+        },
+        body
+      })
+      assert.equal(loopback.status, 200)
+      assert.ok(loopback.headers.get('mcp-session-id'))
+    } finally {
+      await bridge.stop()
+    }
+  })
+
+  it('stays connected after a GET SSE stream closes while the session transport remains active', async () => {
+    const bridge = createBridge()
+    const info = await bridge.start()
+    try {
+      const initRes = await fetch(info.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${info.token}`
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'sse-test', version: '1.0.0' }
+          }
+        })
+      })
+      assert.equal(initRes.status, 200)
+      const sessionId = initRes.headers.get('mcp-session-id')
+      assert.ok(sessionId)
+      assert.equal(bridge.getStatus().state, 'connected')
+
+      const ac = new AbortController()
+      const ssePromise = fetch(info.url, {
+        method: 'GET',
+        headers: {
+          Accept: 'text/event-stream',
+          Authorization: `Bearer ${info.token}`,
+          'Mcp-Session-Id': sessionId
+        },
+        signal: ac.signal
+      }).catch(() => undefined)
+      await new Promise((r) => setTimeout(r, 80))
+      ac.abort()
+      await ssePromise
+      await new Promise((r) => setTimeout(r, 50))
+
+      assert.equal(bridge.getStatus().state, 'connected')
+    } finally {
+      await bridge.stop()
+    }
+  })
 })

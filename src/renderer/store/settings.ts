@@ -262,6 +262,7 @@ const DEFAULTS: AppSettings = {
     resumeSessions: true,
     browserTools: true,
     agentHandoff: true,
+    remoteExecutionMode: 'local-bridge',
     trustedSkills: []
   },
   remoteDetachedSessions: true,
@@ -542,6 +543,8 @@ function normalizeAgentPreferences(raw: unknown): AgentPreferences {
       typeof value.agentHandoff === 'boolean'
         ? value.agentHandoff
         : DEFAULTS.agentPreferences.agentHandoff,
+    remoteExecutionMode:
+      value.remoteExecutionMode === 'remote-native' ? 'remote-native' : 'local-bridge',
     trustedSkills: Array.isArray(value.trustedSkills)
       ? value.trustedSkills
           .filter(

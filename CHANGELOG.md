@@ -3,6 +3,19 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## 1.8.0 — 2026-12-24
+
+### Added
+
+- **Persistent per-host agent workspaces & CLI homes** (`src/main/agent/workspace-dirs.ts`): remote `local-bridge` launches across all 10 agents now use a deterministic persistent workspace (`userData/agent-workspaces/<hostKey>` with `.devterm-workspace.json` host metadata) and persistent CLI homes (`userData/agent-homes/<kind>` for Codex, Kimi, Cursor, Grok, Muse) instead of throwaway `tmpdir()` directories that were deleted on close. Only ephemeral MCP credential configs live in `userData/agent-runtime/` and are removed or URL-scrubbed on exit (with startup sweeps for both runtime files and legacy `tmpdir()/devterm-*` leftovers).
+- **Remote-host agent session discovery & transcript hydration** (`src/main/agent/remote-sessions.ts`): **Agent History** can now scan connected SSH hosts for pre-existing `claude`, `codex`, `pi`, and `kimi` JSONL sessions (auto-scanning once per connection and via the **Scan remote** button), display `on host` / `local cli` origin badges, fetch transcripts on demand when opened, and resume them either with an injected continuity brief or natively on the remote host (**On host**).
+- **Optional "Run CLI on remote host" execution mode** (`remoteExecutionMode: 'local-bridge' | 'remote-native'`): toggleable in **Settings → DevTerm Agent → Remote agent mode** and inside the per-pane **Remote runtime** menu. Runs external CLIs (`claude`, `codex`, `opencode`, `pi`, `cursor-agent`, `kimi`, `grok`, `agy`, `muse`) directly on the remote SSH host over a dedicated auxiliary SSH PTY channel in the active remote `cwd` (reusing existing remote CLI sessions natively).
+
+### Fixed
+
+- **Agent History reliability & multi-CLI discovery**: switched index writes to unique temp files with a Windows-safe direct-overwrite fallback, prevented concurrent active panes from hijacking each other's history records, discarded empty records created by failed launches, added interactive prompt capture (`createPromptInputCapture`) inside `AgentPane`, added Claude Code and Codex JSONL parsing plus local CLI discovery across `~/.pi/agent/sessions`, `~/.claude/projects`, `~/.codex/sessions`, and `userData/agent-homes/codex/sessions`, surfaced IPC load errors, and fixed the single-row header layout.
+- **"Waiting for agent" & MCP bridge reliability**: merged `127.0.0.1,localhost,::1` into `NO_PROXY`/`no_proxy` for local PTYs; updated `McpBridge` to accept loopback `Host` (`127.0.0.1`, `localhost`, `[::1]`) and loopback/`null` `Origin` headers (still Bearer-gated, logging external rejections to Activity) and stay `connected` when a GET SSE stream closes while the session transport remains active; fixed OpenCode `instructions` to pass a `.md` file path instead of raw markdown text; added `--trust` and `CURSOR_CONFIG_DIR` for Cursor; pre-trusted Codex workspaces; and decoupled the status UI so live TUIs show `Local agent`, `MCP standby`, `MCP rejected`, or `Remote CLI` instead of staying stuck on `Waiting for agent`.
+
 ## 1.7.1 — 2026-12-23
 
 ### Fixed

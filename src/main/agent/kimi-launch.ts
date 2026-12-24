@@ -11,6 +11,7 @@ import {
   windowsCandidates
 } from './resolve-cli'
 import { buildKimiMd } from './context'
+import { resolveAgentHomeDir, scrubJsonMcpEntry } from './workspace-dirs'
 
 /**
  * Resolve the interactive `kimi` binary (Moonshot AI Kimi Code CLI). Never
@@ -72,32 +73,38 @@ export function copyUserKimiState(srcHome: string, destHome: string): void {
 }
 
 /**
- * Prepare an isolated `KIMI_CODE_HOME` with `mcp.json` pointing at the
- * in-process MCP bridge (HTTP transport, bearer header), and return the spawn
- * spec for interactive `kimi`. NEVER non-interactive / `--prompt` mode.
- *
- * Kimi Code CLI honors `KIMI_CODE_HOME` for its data root (`config.toml`,
- * `credentials/`, and user-level `mcp.json`). Isolating it ensures DevTerm MCP
- * loads on BOTH remote and native-local sessions (where cwd is the operator's
- * folder, not the temp overlay) without planting a bearer token in the project
- * tree or leaking the operator's global MCP servers.
+ * Prepare a persistent `KIMI_CODE_HOME` (under `dataRoot/agent-homes/kimi`)
+ * and persistent per-host workspace with `mcp.json` pointing at the in-process
+ * MCP bridge, and return the spawn spec for interactive `kimi`.
  */
 export async function prepareKimiLaunch(
   hostContextMd: string,
   bridge: BridgeInfo,
   extras?: AgentLaunchExtras
 ): Promise<AgentLaunchSpec> {
-  const overlay = mkdtempSync(join(tmpdir(), 'devterm-kimi-'))
-  const kimiHome = join(overlay, 'kimi-home')
-  mkdirSync(kimiHome, { recursive: true, mode: 0o700 })
+  const persistent = Boolean(extras?.dataRoot)
+  let overlay: string | undefined
+  let kimiHome: string
+  let cwd: string
+
+  if (persistent && extras?.dataRoot) {
+    kimiHome = resolveAgentHomeDir(extras.dataRoot, 'kimi')
+    cwd = extras.spawnCwd || extras.workspaceDir || mkdtempSync(join(tmpdir(), 'devterm-kimi-'))
+    if (!extras.spawnCwd && !extras.workspaceDir) overlay = cwd
+  } else {
+    overlay = mkdtempSync(join(tmpdir(), 'devterm-kimi-'))
+    kimiHome = join(overlay, 'kimi-home')
+    mkdirSync(kimiHome, { recursive: true, mode: 0o700 })
+    cwd = extras?.spawnCwd || overlay
+  }
 
   const userKimiHome = process.env.KIMI_CODE_HOME?.trim() || join(homedir(), '.kimi-code')
   copyUserKimiState(userKimiHome, kimiHome)
 
   if (!extras?.nativeLocal) {
-    writeFileSync(join(overlay, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
+    writeFileSync(join(cwd, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
   } else if (extras.appendSystemPrompt) {
-    writeFileSync(join(overlay, 'DEVTERM.md'), extras.appendSystemPrompt, { mode: 0o600 })
+    writeFileSync(join(kimiHome, 'DEVTERM.md'), extras.appendSystemPrompt, { mode: 0o600 })
   }
 
   const mcpConfig = {
@@ -111,13 +118,15 @@ export async function prepareKimiLaunch(
     }
   }
   const mcpJson = JSON.stringify(mcpConfig, null, 2)
-  writeFileSync(join(kimiHome, 'mcp.json'), mcpJson, { mode: 0o600 })
+  const homeMcpPath = join(kimiHome, 'mcp.json')
+  writeFileSync(homeMcpPath, mcpJson, { mode: 0o600 })
 
-  // On remote (cwd = overlay), also plant project-level .kimi-code/mcp.json.
+  let projMcpPath: string | undefined
   if (!extras?.nativeLocal) {
-    const kimiCodeDir = join(overlay, '.kimi-code')
+    const kimiCodeDir = join(cwd, '.kimi-code')
     mkdirSync(kimiCodeDir, { recursive: true })
-    writeFileSync(join(kimiCodeDir, 'mcp.json'), mcpJson, { mode: 0o600 })
+    projMcpPath = join(kimiCodeDir, 'mcp.json')
+    writeFileSync(projMcpPath, mcpJson, { mode: 0o600 })
   }
 
   // `-m` selects a model alias for this launch and keeps the interactive TUI.
@@ -130,15 +139,23 @@ export async function prepareKimiLaunch(
   return {
     bin: await resolveKimiBin(),
     args,
-    cwd: extras?.spawnCwd || overlay,
+    cwd,
     env: {
       KIMI_CODE_HOME: kimiHome
     },
     cleanup: () => {
-      try {
-        rmSync(overlay, { recursive: true, force: true })
-      } catch {
-        /* ignore */
+      if (persistent) {
+        scrubJsonMcpEntry(homeMcpPath, 'devterm', bridge.url, { removeIfEmpty: true })
+        if (projMcpPath) {
+          scrubJsonMcpEntry(projMcpPath, 'devterm', bridge.url, { removeIfEmpty: true })
+        }
+      }
+      if (overlay) {
+        try {
+          rmSync(overlay, { recursive: true, force: true })
+        } catch {
+          /* ignore */
+        }
       }
     }
   }

@@ -1,5 +1,6 @@
-import { randomUUID } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -9,6 +10,7 @@ import {
   unlinkSync,
   writeFileSync
 } from 'fs'
+import { homedir } from 'os'
 import { basename, join } from 'path'
 import type {
   AgentHistoryDetail,
@@ -19,18 +21,42 @@ import type {
   AgentKind
 } from '@shared/types'
 import { stripAnsi } from '../search/ansi'
+import { readWorkspaceHostMeta } from './workspace-dirs'
 
 const INDEX_FILE = 'agent-history.json'
 const LOG_DIR = 'agent-history-logs'
-const MAX_SESSIONS = 200
+const MAX_SESSIONS = 250
 const MAX_LOG_ENTRIES = 600
 const MAX_ENTRY_TEXT = 2000
 const MAX_BRIEF_CHARS = 2600
 const MAX_NATIVE_BYTES = 4 * 1024 * 1024
+const MAX_FILES_PER_NATIVE_SOURCE = 80
+const NATIVE_SYNC_COOLDOWN_MS = 4000
 
 interface IndexPayload {
   version: 1
   sessions: AgentHistorySession[]
+}
+
+export interface NativeScanSource {
+  dir: string
+  kind: AgentKind
+  maxDepth?: number
+}
+
+export interface RemoteDiscoveredSessionInput {
+  kind: AgentKind
+  hostKey: string
+  hostLabel: string
+  connectionId?: string
+  remoteTranscriptPath: string
+  nativeSessionId?: string
+  cwd?: string
+  title?: string
+  preview?: string
+  updatedAt: number
+  createdAt?: number
+  entryCount?: number
 }
 
 export interface AgentHistoryStoreOptions {
@@ -38,6 +64,10 @@ export interface AgentHistoryStoreOptions {
   baseDir: string
   /** Directory holding native Pi / DevTerm Agent JSONL transcripts (`userData/agent-sessions`). */
   nativeSessionDir: string
+  /** Scan global local CLI session homes (`~/.claude/projects`, `~/.codex/sessions`, `~/.pi/agent/sessions`). */
+  scanGlobalCliHomes?: boolean
+  /** Optional extra local CLI transcript roots (useful for tests and custom homes). */
+  extraNativeSources?: NativeScanSource[]
   /** Optional callback fired (debounced by caller) whenever stored metadata changes. */
   onChanged?: () => void
 }
@@ -109,17 +139,39 @@ function extractTextContent(content: unknown): string {
     }
     if (!part || typeof part !== 'object') continue
     const rec = part as Record<string, unknown>
-    if (rec.type === 'text' && typeof rec.text === 'string') {
+    if (
+      (rec.type === 'text' || rec.type === 'input_text' || rec.type === 'output_text') &&
+      typeof rec.text === 'string'
+    ) {
       parts.push(rec.text)
-    } else if (rec.type === 'toolCall' && typeof rec.name === 'string') {
+    } else if (
+      (rec.type === 'toolCall' || rec.type === 'tool_use') &&
+      typeof rec.name === 'string'
+    ) {
+      const argsObj = rec.arguments ?? rec.input
       const argSummary =
-        rec.arguments && typeof rec.arguments === 'object'
-          ? JSON.stringify(rec.arguments).slice(0, 240)
-          : ''
+        argsObj && typeof argsObj === 'object'
+          ? JSON.stringify(argsObj).slice(0, 240)
+          : typeof argsObj === 'string'
+            ? argsObj.slice(0, 240)
+            : ''
       parts.push(`[tool ${rec.name}]${argSummary ? ` ${argSummary}` : ''}`)
+    } else if (rec.type === 'tool_result') {
+      const inner = extractTextContent(rec.content)
+      if (inner) parts.push(inner.slice(0, 400))
     }
   }
   return parts.join('\n').trim()
+}
+
+function isClaudeSystemWrapper(text: string): boolean {
+  const t = text.trim()
+  return (
+    t.startsWith('<command-name>') ||
+    t.startsWith('<local-command-stdout>') ||
+    t.startsWith('<local-command-caveat>') ||
+    t.startsWith('<system-reminder>')
+  )
 }
 
 export interface ParsedNativeTranscript {
@@ -131,12 +183,12 @@ export interface ParsedNativeTranscript {
 }
 
 /**
- * Parse a Pi / DevTerm Agent JSONL transcript defensively. Handles session
- * headers, `type: 'message'` envelopes (string or content-part arrays),
- * compaction/branch summaries, and plain `{ role, content }` lines.
+ * Parse a JSONL transcript string from Pi / DevTerm Agent, Claude Code, Codex,
+ * or generic `{ role, content }` formats. Reused for both local native files
+ * and remote-host transcripts fetched over SSH/SFTP.
  */
-export function parseNativeTranscript(
-  filePath: string,
+export function parseTranscriptContent(
+  raw: string,
   fallbackMtimeMs = Date.now()
 ): ParsedNativeTranscript {
   const entries: AgentHistoryEntry[] = []
@@ -145,18 +197,8 @@ export function parseNativeTranscript(
   let createdAt: number | undefined
   let updatedAt = fallbackMtimeMs
 
-  let raw: string
-  try {
-    const st = statSync(filePath)
-    updatedAt = st.mtimeMs
-    if (!st.isFile() || st.size === 0) return { updatedAt, entries }
-    const full = readFileSync(filePath, 'utf8')
-    raw = full.length > MAX_NATIVE_BYTES ? full.slice(full.length - MAX_NATIVE_BYTES) : full
-  } catch {
-    return { updatedAt, entries }
-  }
-
-  const lines = raw.split(/\r?\n/)
+  const bounded = raw.length > MAX_NATIVE_BYTES ? raw.slice(raw.length - MAX_NATIVE_BYTES) : raw
+  const lines = bounded.split(/\r?\n/)
   let idx = 0
   for (const line of lines) {
     const trimmed = line.trim()
@@ -174,14 +216,37 @@ export function parseNativeTranscript(
     if (createdAt === undefined || ts < createdAt) createdAt = ts
     if (ts > updatedAt) updatedAt = ts
 
+    if (!sessionId && typeof obj.sessionId === 'string' && obj.sessionId) {
+      sessionId = obj.sessionId
+    }
+    if (!cwd && typeof obj.cwd === 'string' && obj.cwd) {
+      cwd = obj.cwd
+    }
+
     const type = typeof obj.type === 'string' ? obj.type : undefined
+
+    // Pi / DevTerm session header
     if (type === 'session') {
       if (typeof obj.id === 'string' && obj.id) sessionId = obj.id
       if (typeof obj.cwd === 'string' && obj.cwd) cwd = obj.cwd
       continue
     }
 
-    if ((type === 'compaction' || type === 'branch_summary') && typeof obj.summary === 'string') {
+    // Codex session metadata header
+    if (type === 'session_meta' && obj.payload && typeof obj.payload === 'object') {
+      const p = obj.payload as Record<string, unknown>
+      if (typeof p.id === 'string' && p.id) sessionId = p.id
+      if (typeof p.cwd === 'string' && p.cwd) cwd = p.cwd
+      const pts = parseTimestamp(p.timestamp, ts)
+      if (createdAt === undefined || pts < createdAt) createdAt = pts
+      continue
+    }
+
+    // Pi compaction / branch summary or Claude summary
+    if (
+      (type === 'compaction' || type === 'branch_summary' || type === 'summary') &&
+      typeof obj.summary === 'string'
+    ) {
       const text = clampText(obj.summary, MAX_ENTRY_TEXT)
       if (text) {
         entries.push({
@@ -196,15 +261,27 @@ export function parseNativeTranscript(
       continue
     }
 
-    if (type === 'message' && obj.message && typeof obj.message === 'object') {
+    // Pi `type: 'message'` OR Claude Code `type: 'user' | 'assistant'` with `message`
+    if (
+      (type === 'message' || type === 'user' || type === 'assistant') &&
+      obj.message &&
+      typeof obj.message === 'object'
+    ) {
+      if (obj.isMeta === true || obj.isSidechain === true) continue
       const msg = obj.message as Record<string, unknown>
-      const role = typeof msg.role === 'string' ? msg.role : undefined
+      const role = typeof msg.role === 'string' ? msg.role : type !== 'message' ? type : undefined
       const msgTs = parseTimestamp(msg.timestamp ?? obj.timestamp, ts)
       const text = clampText(extractTextContent(msg.content), MAX_ENTRY_TEXT)
       if (!text) continue
       if (role === 'user') {
+        if (isClaudeSystemWrapper(text)) continue
         entries.push({
-          id: typeof obj.id === 'string' ? `native-${obj.id}` : `native-${idx}`,
+          id:
+            typeof obj.uuid === 'string'
+              ? `native-${obj.uuid}`
+              : typeof obj.id === 'string'
+                ? `native-${obj.id}`
+                : `native-${idx}`,
           ts: msgTs,
           kind: 'user_prompt',
           role: 'user',
@@ -213,7 +290,12 @@ export function parseNativeTranscript(
         })
       } else if (role === 'assistant') {
         entries.push({
-          id: typeof obj.id === 'string' ? `native-${obj.id}` : `native-${idx}`,
+          id:
+            typeof obj.uuid === 'string'
+              ? `native-${obj.uuid}`
+              : typeof obj.id === 'string'
+                ? `native-${obj.id}`
+                : `native-${idx}`,
           ts: msgTs,
           kind: 'assistant_message',
           role: 'assistant',
@@ -231,6 +313,81 @@ export function parseNativeTranscript(
           text,
           source: 'native'
         })
+      }
+      continue
+    }
+
+    // Codex `response_item`
+    if (type === 'response_item' && obj.payload && typeof obj.payload === 'object') {
+      const p = obj.payload as Record<string, unknown>
+      if (p.type === 'message' && typeof p.role === 'string') {
+        const text = clampText(extractTextContent(p.content), MAX_ENTRY_TEXT)
+        if (!text) continue
+        if (p.role === 'user') {
+          entries.push({
+            id: `native-${idx}`,
+            ts,
+            kind: 'user_prompt',
+            role: 'user',
+            text,
+            source: 'native'
+          })
+        } else if (p.role === 'assistant') {
+          entries.push({
+            id: `native-${idx}`,
+            ts,
+            kind: 'assistant_message',
+            role: 'assistant',
+            text,
+            source: 'native'
+          })
+        }
+      } else if (p.type === 'function_call' && typeof p.name === 'string') {
+        const argText = typeof p.arguments === 'string' ? p.arguments : JSON.stringify(p.arguments ?? '')
+        const text = clampText(argText || p.name, 600)
+        if (text) {
+          entries.push({
+            id: `native-${idx}`,
+            ts,
+            kind: 'tool_call',
+            role: 'tool',
+            tool: p.name,
+            ok: true,
+            text,
+            source: 'native'
+          })
+        }
+      }
+      continue
+    }
+
+    // Codex `event_msg` (`user_message` / `agent_message`)
+    if (type === 'event_msg' && obj.payload && typeof obj.payload === 'object') {
+      const p = obj.payload as Record<string, unknown>
+      if (p.type === 'user_message' && typeof p.message === 'string') {
+        const text = clampText(p.message, MAX_ENTRY_TEXT)
+        if (text) {
+          entries.push({
+            id: `native-${idx}`,
+            ts,
+            kind: 'user_prompt',
+            role: 'user',
+            text,
+            source: 'native'
+          })
+        }
+      } else if (p.type === 'agent_message' && typeof p.message === 'string') {
+        const text = clampText(p.message, MAX_ENTRY_TEXT)
+        if (text) {
+          entries.push({
+            id: `native-${idx}`,
+            ts,
+            kind: 'assistant_message',
+            role: 'assistant',
+            text,
+            source: 'native'
+          })
+        }
       }
       continue
     }
@@ -271,12 +428,33 @@ export function parseNativeTranscript(
 }
 
 /**
- * Scan `nativeSessionDir` (up to depth 2) for JSONL transcript files.
- * Pi can place `<sessionId>.jsonl` directly or inside nested folders.
+ * Parse a local JSONL transcript file defensively (Pi / DevTerm / Claude / Codex).
  */
-function listNativeTranscriptFiles(dir: string): string[] {
+export function parseNativeTranscript(
+  filePath: string,
+  fallbackMtimeMs = Date.now()
+): ParsedNativeTranscript {
+  let updatedAt = fallbackMtimeMs
+  let raw: string
+  try {
+    const st = statSync(filePath)
+    updatedAt = st.mtimeMs
+    if (!st.isFile() || st.size === 0) return { updatedAt, entries: [] }
+    const full = readFileSync(filePath, 'utf8')
+    raw = full.length > MAX_NATIVE_BYTES ? full.slice(full.length - MAX_NATIVE_BYTES) : full
+  } catch {
+    return { updatedAt, entries: [] }
+  }
+  return parseTranscriptContent(raw, updatedAt)
+}
+
+/**
+ * Scan a transcript directory up to `maxDepth` for JSONL files, returning the
+ * most recently modified files capped at `MAX_FILES_PER_NATIVE_SOURCE`.
+ */
+function listNativeTranscriptFiles(dir: string, maxDepth = 2): string[] {
   if (!existsSync(dir)) return []
-  const found: string[] = []
+  const found: Array<{ path: string; mtimeMs: number }> = []
   const walk = (cur: string, depth: number) => {
     let items: string[]
     try {
@@ -288,9 +466,9 @@ function listNativeTranscriptFiles(dir: string): string[] {
       const full = join(cur, name)
       try {
         const st = statSync(full)
-        if (st.isFile() && name.endsWith('.jsonl')) {
-          found.push(full)
-        } else if (st.isDirectory() && depth < 2) {
+        if (st.isFile() && name.endsWith('.jsonl') && st.size > 0) {
+          found.push({ path: full, mtimeMs: st.mtimeMs })
+        } else if (st.isDirectory() && depth < maxDepth) {
           walk(full, depth + 1)
         }
       } catch {
@@ -299,7 +477,8 @@ function listNativeTranscriptFiles(dir: string): string[] {
     }
   }
   walk(dir, 0)
-  return found
+  found.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  return found.slice(0, MAX_FILES_PER_NATIVE_SOURCE).map((f) => f.path)
 }
 
 /**
@@ -393,17 +572,24 @@ function summarizeSession(entries: AgentHistoryEntry[]): { preview?: string; sum
 }
 
 export class AgentHistoryStore {
+  private readonly baseDir: string
   private readonly indexPath: string
   private readonly logDir: string
   private readonly nativeSessionDir: string
+  private readonly scanGlobalCliHomes: boolean
+  private readonly extraNativeSources: NativeScanSource[]
   private readonly onChanged?: () => void
   private loaded = false
+  private lastNativeSyncAt = 0
   private sessions: AgentHistorySession[] = []
 
   constructor(opts: AgentHistoryStoreOptions) {
+    this.baseDir = opts.baseDir
     this.indexPath = join(opts.baseDir, INDEX_FILE)
     this.logDir = join(opts.baseDir, LOG_DIR)
     this.nativeSessionDir = opts.nativeSessionDir
+    this.scanGlobalCliHomes = opts.scanGlobalCliHomes === true
+    this.extraNativeSources = opts.extraNativeSources ?? []
     this.onChanged = opts.onChanged
   }
 
@@ -432,11 +618,23 @@ export class AgentHistoryStore {
         }
       }
       const payload: IndexPayload = { version: 1, sessions: this.sessions }
-      const tmp = `${this.indexPath}.tmp`
-      writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8')
-      renameSync(tmp, this.indexPath)
-    } catch {
-      /* best-effort persistence */
+      const serialized = JSON.stringify(payload, null, 2)
+      const tmp = `${this.indexPath}.${process.pid}.${randomUUID().slice(0, 6)}.tmp`
+      writeFileSync(tmp, serialized, 'utf8')
+      try {
+        renameSync(tmp, this.indexPath)
+      } catch {
+        // Windows renameSync over an open/indexed file can throw EPERM/EBUSY.
+        // Fall back to direct overwrite so history saves are never silently lost.
+        writeFileSync(this.indexPath, serialized, 'utf8')
+        try {
+          if (existsSync(tmp)) unlinkSync(tmp)
+        } catch {
+          /* ignore temp cleanup */
+        }
+      }
+    } catch (err) {
+      console.warn('[agent-history] failed to save index:', err)
     }
     this.onChanged?.()
   }
@@ -483,9 +681,36 @@ export class AgentHistoryStore {
       const trimmed = entries.length > MAX_LOG_ENTRIES ? entries.slice(-MAX_LOG_ENTRIES) : entries
       const body = trimmed.map((e) => JSON.stringify(e)).join('\n') + (trimmed.length ? '\n' : '')
       writeFileSync(this.logPath(id), body, 'utf8')
-    } catch {
-      /* best-effort persistence */
+    } catch (err) {
+      console.warn('[agent-history] failed to write log:', err)
     }
+  }
+
+  private appendLogLine(id: string, entry: AgentHistoryEntry): void {
+    try {
+      mkdirSync(this.logDir, { recursive: true })
+      appendFileSync(this.logPath(id), JSON.stringify(entry) + '\n', 'utf8')
+    } catch (err) {
+      console.warn('[agent-history] failed to append log:', err)
+    }
+  }
+
+  private nativeSources(): NativeScanSource[] {
+    const sources: NativeScanSource[] = [
+      { dir: this.nativeSessionDir, kind: 'devterm', maxDepth: 2 },
+      // Persistent DevTerm-managed Codex home sessions.
+      { dir: join(this.baseDir, 'agent-homes', 'codex', 'sessions'), kind: 'codex', maxDepth: 4 },
+      ...this.extraNativeSources
+    ]
+    if (this.scanGlobalCliHomes) {
+      const home = homedir()
+      sources.push(
+        { dir: join(home, '.pi', 'agent', 'sessions'), kind: 'pi', maxDepth: 2 },
+        { dir: join(home, '.claude', 'projects'), kind: 'claude', maxDepth: 2 },
+        { dir: join(home, '.codex', 'sessions'), kind: 'codex', maxDepth: 4 }
+      )
+    }
+    return sources
   }
 
   private findNativeTranscriptPath(nativeSessionId?: string): string | undefined {
@@ -497,7 +722,6 @@ export class AgentHistoryStore {
       return base === needle || base.endsWith(`_${needle}`) || base.includes(needle)
     })
     if (exact) return exact
-    // Fall back to peeking at the header id inside each file.
     for (const f of files) {
       try {
         const head = readFileSync(f, 'utf8').slice(0, 1024)
@@ -512,80 +736,251 @@ export class AgentHistoryStore {
     return undefined
   }
 
-  /** Ensure any pre-existing native Pi/DevTerm JSONL transcripts are indexed. */
-  syncNativeTranscripts(): void {
+  /** Ensure any pre-existing native CLI JSONL transcripts are indexed. */
+  syncNativeTranscripts(force = false): void {
     this.ensureLoaded()
-    const files = listNativeTranscriptFiles(this.nativeSessionDir)
+    const now = Date.now()
+    if (!force && now - this.lastNativeSyncAt < NATIVE_SYNC_COOLDOWN_MS) return
+    this.lastNativeSyncAt = now
+
     let dirty = false
-    for (const file of files) {
-      const parsed = parseNativeTranscript(file)
-      const baseId = basename(file, '.jsonl')
-      const nativeId = parsed.sessionId || baseId
-      const existing = this.sessions.find(
-        (s) =>
-          s.nativeTranscriptPath === file ||
-          s.nativeSessionId === nativeId ||
-          s.id === nativeId
-      )
-      if (existing) {
-        if (!existing.nativeTranscriptPath || !existing.hasNativeTranscript) {
-          existing.nativeTranscriptPath = file
-          existing.hasNativeTranscript = true
-          dirty = true
+    const seenPaths = new Set<string>()
+    for (const src of this.nativeSources()) {
+      const files = listNativeTranscriptFiles(src.dir, src.maxDepth ?? 2)
+      for (const file of files) {
+        if (seenPaths.has(file)) continue
+        seenPaths.add(file)
+
+        const existingByPath = this.sessions.find((s) => s.nativeTranscriptPath === file)
+        if (existingByPath) {
+          try {
+            const st = statSync(file)
+            if (st.mtimeMs <= existingByPath.updatedAt && existingByPath.entryCount > 0) {
+              continue
+            }
+          } catch {
+            continue
+          }
         }
-        if (parsed.entries.length > 0) {
-          const mergedCount = Math.max(existing.entryCount, parsed.entries.length)
-          if (mergedCount !== existing.entryCount) {
-            existing.entryCount = mergedCount
+
+        const parsed = parseNativeTranscript(file)
+        if (parsed.entries.length === 0 && !existingByPath && src.dir !== this.nativeSessionDir) {
+          // Skip empty/metadata-only external CLI files.
+          continue
+        }
+        const baseId = basename(file, '.jsonl')
+        const nativeId = parsed.sessionId || baseId
+        const existing =
+          existingByPath ||
+          this.sessions.find(
+            (s) =>
+              s.nativeTranscriptPath === file ||
+              (s.nativeSessionId === nativeId &&
+                (src.dir === this.nativeSessionDir || s.kind === src.kind)) ||
+              s.id === nativeId
+          )
+
+        if (existing) {
+          if (!existing.nativeTranscriptPath || !existing.hasNativeTranscript) {
+            existing.nativeTranscriptPath = file
+            existing.hasNativeTranscript = true
             dirty = true
           }
-          if (!existing.summary) {
-            const sum = summarizeSession(parsed.entries)
-            if (sum.summary) {
-              existing.summary = sum.summary
+          if (parsed.updatedAt > existing.updatedAt) {
+            existing.updatedAt = parsed.updatedAt
+            dirty = true
+          }
+          if (parsed.entries.length > 0) {
+            const mergedCount = Math.max(existing.entryCount, parsed.entries.length)
+            if (mergedCount !== existing.entryCount) {
+              existing.entryCount = mergedCount
               dirty = true
             }
-            if (!existing.preview && sum.preview) {
-              existing.preview = sum.preview
-              dirty = true
+            if (!existing.summary) {
+              const sum = summarizeSession(parsed.entries)
+              if (sum.summary) {
+                existing.summary = sum.summary
+                dirty = true
+              }
+              if (!existing.preview && sum.preview) {
+                existing.preview = sum.preview
+                dirty = true
+              }
             }
           }
+          continue
         }
+
+        const hostMeta = parsed.cwd ? readWorkspaceHostMeta(parsed.cwd) : null
+        const isRemote = Boolean(hostMeta) || nativeId.startsWith('remote-')
+        const sessionKind: 'local' | 'remote' = isRemote ? 'remote' : 'local'
+        const hostLabel = hostMeta?.hostLabel
+          ? hostMeta.hostLabel
+          : isRemote
+            ? (hostMeta?.hostKey ?? nativeId).replace(/^remote-/, '')
+            : 'local'
+        const sum = summarizeSession(parsed.entries)
+        const firstPrompt = parsed.entries.find((e) => e.kind === 'user_prompt')?.text
+        const recordId =
+          src.dir === this.nativeSessionDir
+            ? nativeId
+            : `${src.kind}-${safeFileId(nativeId).slice(0, 80)}`
+        if (this.sessions.some((s) => s.id === recordId)) continue
+
+        this.sessions.push({
+          id: recordId,
+          title: firstPrompt
+            ? deriveTitleFromPrompt(firstPrompt)
+            : defaultTitle({
+                sessionKind,
+                hostLabel,
+                cwd: parsed.cwd,
+                kind: src.kind
+              }),
+          kind: src.kind,
+          sessionKind,
+          memoryKey: hostMeta?.hostKey ?? nativeId,
+          nativeSessionId: nativeId,
+          nativeTranscriptPath: file,
+          origin: src.dir === this.nativeSessionDir ? 'devterm' : 'local-native',
+          connectionId: hostMeta?.connectionId,
+          hostLabel,
+          cwd: parsed.cwd,
+          createdAt: parsed.createdAt ?? parsed.updatedAt,
+          updatedAt: parsed.updatedAt,
+          active: false,
+          entryCount: parsed.entries.length,
+          preview: sum.preview,
+          summary: sum.summary,
+          hasNativeTranscript: true
+        })
+        dirty = true
+      }
+    }
+    if (dirty) this.saveIndex()
+  }
+
+  /**
+   * Merge sessions discovered directly on a connected remote SSH host into the
+   * history index (preserving user renames and already-fetched transcripts).
+   */
+  upsertRemoteDiscoveredSessions(items: RemoteDiscoveredSessionInput[]): AgentHistorySession[] {
+    this.ensureLoaded()
+    let dirty = false
+    const touched: AgentHistorySession[] = []
+
+    for (const item of items) {
+      const digest = createHash('sha256')
+        .update(`${item.hostKey}:${item.remoteTranscriptPath}`)
+        .digest('hex')
+        .slice(0, 16)
+      const id = `remote-host-${item.kind}-${digest}`
+      const existing = this.sessions.find(
+        (s) =>
+          s.id === id ||
+          (s.origin === 'remote-host' &&
+            s.remoteTranscriptPath === item.remoteTranscriptPath &&
+            s.hostLabel === item.hostLabel)
+      )
+      if (existing) {
+        existing.updatedAt = Math.max(existing.updatedAt, item.updatedAt)
+        if (item.cwd && !existing.cwd) existing.cwd = item.cwd
+        if (item.connectionId && !existing.connectionId) existing.connectionId = item.connectionId
+        if (item.nativeSessionId && !existing.nativeSessionId) {
+          existing.nativeSessionId = item.nativeSessionId
+        }
+        if (item.preview && !existing.preview) existing.preview = clampText(item.preview, 120)
+        if (item.title && !existing.customTitle && existing.entryCount === 0) {
+          existing.title = deriveTitleFromPrompt(item.title)
+        }
+        if (item.entryCount && item.entryCount > existing.entryCount) {
+          existing.entryCount = item.entryCount
+        }
+        dirty = true
+        touched.push({ ...existing })
         continue
       }
 
-      const isLocal = nativeId.startsWith('local')
-      const sum = summarizeSession(parsed.entries)
-      const firstPrompt = parsed.entries.find((e) => e.kind === 'user_prompt')?.text
-      const hostLabel = isLocal ? 'local' : nativeId.replace(/^remote-/, '')
-      this.sessions.push({
-        id: nativeId,
-        title: firstPrompt
-          ? deriveTitleFromPrompt(firstPrompt)
+      const rec: AgentHistorySession = {
+        id,
+        title: item.title
+          ? deriveTitleFromPrompt(item.title)
           : defaultTitle({
-              sessionKind: isLocal ? 'local' : 'remote',
-              hostLabel,
-              cwd: parsed.cwd,
-              kind: 'devterm'
+              sessionKind: 'remote',
+              hostLabel: item.hostLabel,
+              cwd: item.cwd,
+              kind: item.kind
             }),
-        kind: 'devterm',
-        sessionKind: isLocal ? 'local' : 'remote',
-        memoryKey: nativeId,
-        nativeSessionId: nativeId,
-        nativeTranscriptPath: file,
-        hostLabel,
-        cwd: parsed.cwd,
-        createdAt: parsed.createdAt ?? parsed.updatedAt,
-        updatedAt: parsed.updatedAt,
+        kind: item.kind,
+        sessionKind: 'remote',
+        memoryKey: item.hostKey,
+        nativeSessionId: item.nativeSessionId,
+        remoteTranscriptPath: item.remoteTranscriptPath,
+        origin: 'remote-host',
+        connectionId: item.connectionId,
+        hostLabel: item.hostLabel,
+        cwd: item.cwd,
+        createdAt: item.createdAt ?? item.updatedAt,
+        updatedAt: item.updatedAt,
         active: false,
-        entryCount: parsed.entries.length,
-        preview: sum.preview,
-        summary: sum.summary,
+        entryCount: item.entryCount ?? 0,
+        preview: item.preview ? clampText(item.preview, 120) : undefined,
         hasNativeTranscript: true
-      })
+      }
+      this.sessions.push(rec)
       dirty = true
+      touched.push({ ...rec })
     }
+
     if (dirty) this.saveIndex()
+    return touched
+  }
+
+  /**
+   * Hydrate a remote-host session record with raw JSONL transcript content
+   * fetched over SSH/SFTP, caching parsed entries locally for inspection and
+   * continuity-brief injection on resume.
+   */
+  hydrateRemoteTranscript(
+    historyId: string,
+    rawContent: string,
+    mtimeMs?: number
+  ): AgentHistoryDetail | null {
+    this.ensureLoaded()
+    const session = this.sessions.find((s) => s.id === historyId)
+    if (!session) return null
+    const parsed = parseTranscriptContent(rawContent, mtimeMs ?? session.updatedAt)
+    if (parsed.sessionId && !session.nativeSessionId) session.nativeSessionId = parsed.sessionId
+    if (parsed.cwd && !session.cwd) session.cwd = parsed.cwd
+    if (parsed.createdAt) session.createdAt = Math.min(session.createdAt, parsed.createdAt)
+    if (parsed.updatedAt > session.updatedAt) session.updatedAt = parsed.updatedAt
+
+    if (parsed.entries.length > 0) {
+      this.writeLog(session.id, parsed.entries)
+      session.entryCount = Math.max(session.entryCount, parsed.entries.length)
+      const firstPrompt = parsed.entries.find((e) => e.kind === 'user_prompt')?.text
+      if (firstPrompt && !session.customTitle) {
+        session.title = deriveTitleFromPrompt(firstPrompt)
+      }
+      const sum = summarizeSession(parsed.entries)
+      if (sum.preview) session.preview = sum.preview
+      if (sum.summary) session.summary = sum.summary
+      session.hasNativeTranscript = true
+      this.saveIndex()
+    }
+    return this.buildDetail(session)
+  }
+
+  /** Remove a newly created empty record if agent launch failed before spawn. */
+  discardIfEmpty(historyId: string): void {
+    this.ensureLoaded()
+    const idx = this.sessions.findIndex((s) => s.id === historyId)
+    if (idx === -1) return
+    const s = this.sessions[idx]
+    if (s.entryCount > 0 || s.hasNativeTranscript) return
+    this.sessions.splice(idx, 1)
+    this.removeLogFile(historyId)
+    this.saveIndex()
   }
 
   /**
@@ -611,8 +1006,9 @@ export class AgentHistoryStore {
     resumedFromHistory: boolean
     continuityBrief: string
     memoryHint: string
+    isNewRecord: boolean
   } {
-    this.syncNativeTranscripts()
+    this.syncNativeTranscripts(true)
     const now = Date.now()
 
     let target: AgentHistorySession | undefined
@@ -620,10 +1016,18 @@ export class AgentHistoryStore {
       target = this.sessions.find((s) => s.id === input.resumeHistoryId)
     }
     if (!target && !input.freshSession && input.resumeSessions) {
-      // Prefer the most recently updated record sharing this host/folder memoryKey.
-      target = this.sessions
-        .filter((s) => s.memoryKey === input.defaultMemoryKey && s.sessionKind === input.sessionKind)
-        .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+      // Prefer the most recently updated inactive (or same-pane) record sharing
+      // this host/folder memoryKey; never hijack a live record owned by another pane.
+      const candidates = this.sessions
+        .filter(
+          (s) =>
+            s.memoryKey === input.defaultMemoryKey &&
+            s.sessionKind === input.sessionKind &&
+            !(s.active && s.lastLiveSessionId && s.lastLiveSessionId !== input.liveSessionId)
+        )
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+      // Prefer same agent kind first, then fall back to cross-agent continuity.
+      target = candidates.find((s) => s.kind === input.kind) ?? candidates[0]
     }
 
     if (target) {
@@ -632,7 +1036,8 @@ export class AgentHistoryStore {
       target.nativeTranscriptPath =
         target.nativeTranscriptPath || this.findNativeTranscriptPath(nativeSessionId)
       target.hasNativeTranscript = Boolean(
-        target.nativeTranscriptPath && existsSync(target.nativeTranscriptPath)
+        (target.nativeTranscriptPath && existsSync(target.nativeTranscriptPath)) ||
+          target.remoteTranscriptPath
       )
       const detail = this.buildDetail(target)
       const continuityBrief =
@@ -670,7 +1075,8 @@ export class AgentHistoryStore {
         nativeSessionId,
         resumedFromHistory: resumed,
         continuityBrief,
-        memoryHint
+        memoryHint,
+        isNewRecord: false
       }
     }
 
@@ -697,6 +1103,7 @@ export class AgentHistoryStore {
       sessionKind: input.sessionKind,
       memoryKey: input.freshSession ? id : input.defaultMemoryKey,
       nativeSessionId,
+      origin: 'devterm',
       connectionId: input.connectionId,
       hostLabel: input.hostLabel,
       cwd: input.cwd,
@@ -717,7 +1124,8 @@ export class AgentHistoryStore {
       continuityBrief: '',
       memoryHint: input.freshSession
         ? `Started fresh session "${session.title}". Previous history was preserved.`
-        : `Started new session "${session.title}" — history is being saved.`
+        : `Started new session "${session.title}" — history is being saved.`,
+      isNewRecord: true
     }
   }
 
@@ -745,13 +1153,16 @@ export class AgentHistoryStore {
     }
 
     const log = this.readLog(historyId)
-    // Skip exact duplicate consecutive excerpts (e.g. terminal repaint of identical text).
     const last = log[log.length - 1]
     if (last && last.kind === full.kind && last.text === full.text && full.kind === 'output_excerpt') {
       return last
     }
     log.push(full)
-    this.writeLog(historyId, log)
+    if (log.length > MAX_LOG_ENTRIES) {
+      this.writeLog(historyId, log)
+    } else {
+      this.appendLogLine(historyId, full)
+    }
 
     session.updatedAt = Math.max(session.updatedAt, full.ts)
     session.entryCount = Math.max(session.entryCount, log.length)
@@ -773,7 +1184,6 @@ export class AgentHistoryStore {
     const session = this.sessions.find((s) => s.id === historyId)
     if (!session || !session.active) return
     session.active = false
-    // Re-check native transcript so entry count / summary reflects the run that just ended.
     const nativePath =
       session.nativeTranscriptPath || this.findNativeTranscriptPath(session.nativeSessionId)
     if (nativePath && existsSync(nativePath)) {
@@ -825,7 +1235,6 @@ export class AgentHistoryStore {
       session.hasNativeTranscript = true
     }
 
-    // Combine DevTerm log + native transcript entries, deduping identical prompt/text overlaps.
     const merged: AgentHistoryEntry[] = [...devtermEntries]
     const seenPrompt = new Set(
       devtermEntries
@@ -887,11 +1296,6 @@ export class AgentHistoryStore {
     return true
   }
 
-  /**
-   * Create a lightweight ANSI-stripped output capture buffer for one live agent
-   * run. Flushes concise excerpts after output goes quiet (or on dispose) so
-   * even external CLIs that don't use MCP leave a readable history record.
-   */
   createOutputRecorder(historyId: string): {
     push: (chunk: string) => void
     flush: () => void

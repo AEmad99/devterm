@@ -146,6 +146,8 @@ interface Session {
   tmuxClientRunning?: boolean
   /** Coalesces detach-banner + channel-close into one resume attempt. */
   tmuxResumeTimer?: NodeJS.Timeout
+  /** Active auxiliary interactive PTY channels (e.g. remote-native agents). */
+  auxClosers?: Set<() => void>
 }
 
 const RECONNECTING_ERR = 'session reconnecting'
@@ -1779,11 +1781,155 @@ export class SSHManager {
     }
   }
 
+  /**
+   * Open an independent interactive PTY channel on an existing SSH session
+   * (used by remote-native agent execution) without touching the operator's
+   * primary login shell. On Windows remotes, establishes a dedicated auxiliary
+   * SSH client so `MaxSessions=1` servers do not reset the main shell.
+   */
+  async openAuxShell(
+    sessionId: string,
+    opts: {
+      cols: number
+      rows: number
+      command: string
+      onData: (data: string) => void
+      onExit: (code: number) => void
+    }
+  ): Promise<{
+    write: (data: string) => void
+    resize: (cols: number, rows: number) => void
+    close: () => void
+  }> {
+    const s = this.sessions.get(sessionId)
+    if (!s) throw new Error('unknown session')
+    const isWindows = s.context.os === 'windows'
+
+    let client: Client
+    let ownedClient: Client | undefined
+    let ownedJump: Client | undefined
+    let ownedJumps: Client[] | undefined
+
+    if (isWindows) {
+      const est = await establish(establishProfile(s.profile), () => undefined)
+      client = est.client
+      ownedClient = est.client
+      ownedJump = est.jump
+      ownedJumps = est.jumps
+    } else {
+      if (!s.client) throw new Error(RECONNECTING_ERR)
+      client = s.client
+    }
+
+    const pty = {
+      term: 'xterm-256color',
+      cols: Math.max(20, Math.floor(opts.cols || 80)),
+      rows: Math.max(8, Math.floor(opts.rows || 24))
+    }
+
+    const teardownOwned = () => {
+      if (ownedClient) {
+        try {
+          ownedClient.end()
+        } catch {
+          /* ignore */
+        }
+        ownedClient = undefined
+      }
+      if (ownedJump || ownedJumps) {
+        endTunnel(ownedJump, ownedJumps)
+        ownedJump = undefined
+        ownedJumps = undefined
+      }
+    }
+
+    return new Promise((resolve, reject) => {
+      client.exec(opts.command, { pty }, (err, channel) => {
+        if (err || !channel) {
+          teardownOwned()
+          reject(err ?? new Error('Failed to open auxiliary SSH PTY channel'))
+          return
+        }
+        const dec = new TextDecoder('utf-8')
+        let exited = false
+        let exitCode = 0
+        const finish = (code?: number) => {
+          if (exited) return
+          exited = true
+          s.auxClosers?.delete(closeHandle)
+          const tail = dec.decode()
+          if (tail) opts.onData(tail)
+          teardownOwned()
+          opts.onExit(typeof code === 'number' ? code : exitCode)
+        }
+        const closeHandle = () => {
+          if (exited) return
+          try {
+            channel.close()
+          } catch {
+            /* ignore */
+          }
+          finish(0)
+        }
+        if (!s.auxClosers) s.auxClosers = new Set()
+        s.auxClosers.add(closeHandle)
+
+        channel.on('data', (d: Buffer) => {
+          const text = dec.decode(d, { stream: true })
+          if (text) opts.onData(text)
+        })
+        channel.stderr.on('data', (d: Buffer) => {
+          const text = dec.decode(d, { stream: true })
+          if (text) opts.onData(text)
+        })
+        channel.on('exit', (code: number | null) => {
+          if (typeof code === 'number') exitCode = code
+        })
+        channel.on('close', (code?: number) => {
+          finish(typeof code === 'number' ? code : exitCode)
+        })
+        channel.on('error', () => {
+          finish(1)
+        })
+
+        resolve({
+          write: (data: string) => {
+            if (exited) return
+            try {
+              channel.write(isWindows ? normalizeWindowsInteractiveInput(data) : data)
+            } catch {
+              /* channel already closing */
+            }
+          },
+          resize: (cols: number, rows: number) => {
+            if (exited || cols <= 0 || rows <= 0) return
+            try {
+              channel.setWindow(rows, cols, 0, 0)
+            } catch {
+              /* ignore */
+            }
+          },
+          close: closeHandle
+        })
+      })
+    })
+  }
+
   disconnect(sessionId: string): void {
     const s = this.sessions.get(sessionId)
     if (!s) return
     s.closing = true
     s.tmuxClientRunning = false
+    if (s.auxClosers) {
+      for (const closeAux of [...s.auxClosers]) {
+        try {
+          closeAux()
+        } catch {
+          /* ignore */
+        }
+      }
+      s.auxClosers.clear()
+    }
     if (s.tmuxResumeTimer) {
       clearTimeout(s.tmuxResumeTimer)
       s.tmuxResumeTimer = undefined

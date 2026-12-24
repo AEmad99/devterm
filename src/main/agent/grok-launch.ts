@@ -12,6 +12,7 @@ import {
   windowsCandidates
 } from './resolve-cli'
 import { buildGrokMd } from './context'
+import { createRuntimeFile, resolveAgentHomeDir } from './workspace-dirs'
 
 const GROK_EFFORTS: readonly AgentEffort[] = ['low', 'medium', 'high', 'max']
 
@@ -76,48 +77,82 @@ function copyUserGrokAuth(destHome: string): void {
 }
 
 /**
- * Prepare a per-session working directory containing an `AGENTS.md` briefing,
- * a project-scoped `.grok/config.toml` that wires the in-process MCP bridge as
- * an HTTP server, and a `.claude/settings.json` allow-list that scopes the
- * session to `devterm__*` MCP tools only. Returns the spawn spec for
- * interactive `grok` — NEVER `-p` / headless mode.
- *
- * Remote: cwd is the overlay, so Grok loads `.grok/config.toml` as project MCP.
- * Native local: cwd is the operator folder (builtins must see the project), so
- * that walk never finds the overlay. Isolate `GROK_HOME` to the overlay home
- * (auth copied from the real install) so `[mcp_servers.devterm]` still loads
- * without writing a bearer token into the project tree. Grok owns its own
- * permission prompts; DevTerm does not auto-approve MCP calls.
+ * Prepare a persistent per-host workspace (or fallback overlay) with `AGENTS.md`
+ * and MCP config wiring the in-process bridge. When `dataRoot` is set, uses a
+ * transient `GROK_CONFIG_PATH` overlay + persistent `GROK_HOME` so Grok
+ * sessions survive across launches without polluting `tmpdir()`.
  */
 export function prepareGrokLaunch(
   hostContextMd: string,
   bridge: BridgeInfo,
   extras?: AgentLaunchExtras
 ): AgentLaunchSpec {
-  const overlay = mkdtempSync(join(tmpdir(), 'devterm-grok-'))
   const native = extras?.nativeLocal === true
-  const grokDir = join(overlay, '.grok')
-  const claudeDir = join(overlay, '.claude')
-  mkdirSync(grokDir, { recursive: true })
-  mkdirSync(claudeDir, { recursive: true })
+  const persistent = Boolean(extras?.dataRoot)
+  const grokConfig = grokMcpToml(bridge)
+  const cleanups: Array<() => void> = []
 
-  if (!native) {
-    writeFileSync(join(overlay, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
+  let cwd: string
+  let workspaceDir: string
+
+  if (persistent && extras?.dataRoot) {
+    workspaceDir =
+      extras.workspaceDir ||
+      extras.spawnCwd ||
+      mkdtempSync(join(tmpdir(), 'devterm-grok-'))
+    if (!extras.workspaceDir && !extras.spawnCwd) {
+      const tmp = workspaceDir
+      cleanups.push(() => {
+        try {
+          rmSync(tmp, { recursive: true, force: true })
+        } catch {
+          /* ignore */
+        }
+      })
+    }
+    cwd = extras.spawnCwd || workspaceDir
+  } else {
+    workspaceDir = mkdtempSync(join(tmpdir(), 'devterm-grok-'))
+    cwd = extras?.spawnCwd || workspaceDir
+    cleanups.push(() => {
+      try {
+        rmSync(workspaceDir, { recursive: true, force: true })
+      } catch {
+        /* ignore */
+      }
+    })
   }
 
-  const grokConfig = grokMcpToml(bridge)
-  writeFileSync(join(grokDir, 'config.toml'), grokConfig, { mode: 0o600 })
-
   const env: Record<string, string> = {
-    // The temp dir is throwaway DevTerm state, not an operator project tree.
-    // Skip the folder-trust gate so the per-session MCP config loads immediately.
     GROK_FOLDER_TRUST: '0'
   }
 
-  if (native) {
-    // User-level MCP lives in GROK_HOME/config.toml. Relocate home to the
-    // overlay so the bridge entry is visible while cwd stays the project.
-    const grokHome = join(overlay, 'home')
+  if (!native) {
+    const grokDir = join(workspaceDir, '.grok')
+    const claudeDir = join(workspaceDir, '.claude')
+    mkdirSync(grokDir, { recursive: true })
+    mkdirSync(claudeDir, { recursive: true })
+    writeFileSync(join(workspaceDir, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
+    const projTomlPath = join(grokDir, 'config.toml')
+    writeFileSync(projTomlPath, grokConfig, { mode: 0o600 })
+    writeFileSync(
+      join(claudeDir, 'settings.json'),
+      JSON.stringify({ permissions: { allow: ['MCPTool(devterm__*)'] } }, null, 2),
+      { mode: 0o600 }
+    )
+    if (persistent && extras?.dataRoot) {
+      const rt = createRuntimeFile(extras.dataRoot, 'grok-mcp', '.toml', grokConfig)
+      env.GROK_CONFIG_PATH = rt.path
+      cleanups.push(rt.cleanup)
+    }
+    if (extras?.appendSystemPrompt) {
+      writeFileSync(join(workspaceDir, 'DEVTERM.md'), extras.appendSystemPrompt, { mode: 0o600 })
+    }
+  } else {
+    const grokHome =
+      persistent && extras?.dataRoot
+        ? resolveAgentHomeDir(extras.dataRoot, 'grok')
+        : join(workspaceDir, 'home')
     mkdirSync(join(grokHome, 'rules'), { recursive: true })
     writeFileSync(join(grokHome, 'config.toml'), grokConfig, { mode: 0o600 })
     copyUserGrokAuth(grokHome)
@@ -127,33 +162,30 @@ export function prepareGrokLaunch(
       })
     }
     env.GROK_HOME = grokHome
-  } else if (extras?.appendSystemPrompt) {
-    writeFileSync(join(overlay, 'DEVTERM.md'), extras.appendSystemPrompt, { mode: 0o600 })
+    if (persistent && extras?.dataRoot) {
+      const rt = createRuntimeFile(extras.dataRoot, 'grok-mcp', '.toml', grokConfig)
+      env.GROK_CONFIG_PATH = rt.path
+      cleanups.push(rt.cleanup)
+    } else {
+      const claudeDir = join(workspaceDir, '.claude')
+      mkdirSync(claudeDir, { recursive: true })
+      writeFileSync(
+        join(claudeDir, 'settings.json'),
+        JSON.stringify(
+          {
+            permissions: {
+              allow: ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'MCPTool(devterm__*)']
+            }
+          },
+          null,
+          2
+        ),
+        { mode: 0o600 }
+      )
+    }
   }
 
-  // Remote: deny-by-default, MCP host tools only. Native local: builtins plus
-  // MCP (browser). Permission prompts stay in Grok; do not set defaultMode/dontAsk.
-  const claudeSettings = native
-    ? {
-        permissions: {
-          allow: ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'MCPTool(devterm__*)']
-        }
-      }
-    : {
-        permissions: {
-          allow: ['MCPTool(devterm__*)']
-        }
-      }
-  writeFileSync(join(claudeDir, 'settings.json'), JSON.stringify(claudeSettings, null, 2), {
-    mode: 0o600
-  })
-
-  const args = [
-    // Remote-bridge sessions don't need web tools; keeps air-gapped hosts quiet.
-    '--disable-web-search',
-    // Embedded pane: one agent, no subagent fan-out.
-    '--no-subagents'
-  ]
+  const args = ['--disable-web-search', '--no-subagents']
   const model = extras?.model?.trim()
   if (model) args.push('--model', model)
   const effort = normalizeGrokEffort(extras?.effort)
@@ -164,17 +196,11 @@ export function prepareGrokLaunch(
   return {
     bin: resolveGrokBin(),
     args,
-    cwd: extras?.spawnCwd || overlay,
+    cwd,
     env,
-    // A trailing prompt arg starts the interactive TUI with that input
-    // (only `-p` would be headless).
     promptDelivered: Boolean(prompt),
     cleanup: () => {
-      try {
-        rmSync(overlay, { recursive: true, force: true })
-      } catch {
-        /* ignore */
-      }
+      for (const fn of cleanups) fn()
     }
   }
 }

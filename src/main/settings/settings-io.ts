@@ -111,6 +111,7 @@ export function defaultSettingsSnapshot(): SettingsSnapshot {
       resumeSessions: true,
       browserTools: true,
       agentHandoff: true,
+      remoteExecutionMode: 'local-bridge',
       trustedSkills: []
     },
     remoteDetachedSessions: true,
@@ -177,6 +178,7 @@ export function mergeSnapshotWithDefaults(
         fallbackModels: [],
         resumeSessions: true,
         agentHandoff: true,
+        remoteExecutionMode: 'local-bridge',
         trustedSkills: []
       }),
       ...raw.agentPreferences,
@@ -184,6 +186,10 @@ export function mergeSnapshotWithDefaults(
         typeof raw.agentPreferences.agentHandoff === 'boolean'
           ? raw.agentPreferences.agentHandoff
           : (defaults.agentPreferences?.agentHandoff ?? true),
+      remoteExecutionMode:
+        raw.agentPreferences.remoteExecutionMode === 'remote-native'
+          ? 'remote-native'
+          : 'local-bridge',
       fallbackModels: Array.isArray(raw.agentPreferences.fallbackModels)
         ? raw.agentPreferences.fallbackModels.filter(
             (value): value is string => typeof value === 'string'

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type {
   AgentBridgeState,
+  AgentExecutionMode,
   AgentLaunchRequest,
   AgentKind,
   AgentUiMode,
@@ -60,6 +61,8 @@ export interface Session {
   agentTask?: string
   /** Which agent kind is running in this session's agent pane, if any. */
   agentKind?: AgentKind
+  /** How a remote agent runs: locally via MCP bridge or directly on the remote host. */
+  agentExecutionMode?: AgentExecutionMode
   /** One-time handoff launch payload consumed by the first AgentPane mount. */
   agentLaunch?: AgentLaunchRequest
   /**
@@ -242,6 +245,7 @@ interface SessionState {
       kind?: AgentKind
       policyMode?: PolicyMode
       ptyId?: string | null
+      executionMode?: AgentExecutionMode
     },
     /** Skip main IPC (used when applying a mode broadcast from main). */
     opts?: { localOnly?: boolean }
@@ -717,11 +721,13 @@ export const useSessions = create<SessionState>((set, get) => ({
         patch.ptyId === null ? undefined : patch.ptyId !== undefined ? patch.ptyId : cur.agentPtyId
       const nextKind = patch.kind ?? cur.agentKind
       const nextPolicy = patch.policyMode ?? cur.agentPolicyMode
+      const nextExec = patch.executionMode ?? cur.agentExecutionMode
       if (
         cur.agentUiMode === nextMode &&
         cur.agentPtyId === nextPty &&
         cur.agentKind === nextKind &&
-        cur.agentPolicyMode === nextPolicy
+        cur.agentPolicyMode === nextPolicy &&
+        cur.agentExecutionMode === nextExec
       ) {
         return s
       }
@@ -734,6 +740,7 @@ export const useSessions = create<SessionState>((set, get) => ({
                 agentPtyId: nextPty,
                 agentKind: nextKind,
                 agentPolicyMode: nextPolicy,
+                agentExecutionMode: nextExec,
                 agentStartedAt: cur.agentStartedAt ?? Date.now(),
                 // A fresh open/reattach clears a prior exited marker and start error.
                 agentExited: patch.ptyId !== undefined ? false : x.agentExited,

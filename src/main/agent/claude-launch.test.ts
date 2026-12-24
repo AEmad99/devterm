@@ -93,7 +93,10 @@ describe('fallback native local launches', () => {
         instructions?: unknown
       }
       assert.equal(cfg.tools, undefined)
-      assert.deepEqual(cfg.instructions, ['native local'])
+      assert.ok(Array.isArray(cfg.instructions) && cfg.instructions.length === 1)
+      const instrPath = cfg.instructions[0] as string
+      assert.ok(instrPath.endsWith('.md'))
+      assert.equal(readFileSync(instrPath, 'utf8'), 'native local')
     } finally {
       spec.cleanup()
       rmSync(project, { recursive: true, force: true })

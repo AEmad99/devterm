@@ -1495,6 +1495,30 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
 
                     <label
                       className="settings-row-grid"
+                      title="Choose whether remote SSH agents run locally through DevTerm's MCP bridge or run an agent CLI installed directly on the remote host."
+                    >
+                      <span className="settings-label">Remote agent mode</span>
+                      <span className="settings-control">
+                        <select
+                          className="settings-select"
+                          value={agentPreferences.remoteExecutionMode ?? 'local-bridge'}
+                          onChange={(e) =>
+                            setAgentPreferences({
+                              remoteExecutionMode:
+                                e.target.value === 'remote-native'
+                                  ? 'remote-native'
+                                  : 'local-bridge'
+                            })
+                          }
+                        >
+                          <option value="local-bridge">Local + MCP bridge (default)</option>
+                          <option value="remote-native">Run CLI on remote host</option>
+                        </select>
+                      </span>
+                    </label>
+
+                    <label
+                      className="settings-row-grid"
                       title="Let the agent open and drive in-app browser tabs. Its own tabs are free; your tabs require a one-time confirmation per tab."
                     >
                       <span className="settings-label">Browser tools</span>

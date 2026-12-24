@@ -31,12 +31,17 @@ import {
   resolveCached,
   windowsCandidates
 } from './resolve-cli'
+import {
+  createRuntimeDir,
+  createRuntimeFile,
+  resolveAgentRuntimeDir
+} from './workspace-dirs'
 
-/** Extra spawn behavior. Remote launches omit `nativeLocal` (temp cwd, MCP host tools). */
+/** Extra spawn behavior. Remote launches omit `nativeLocal` (persistent host workspace, MCP host tools). */
 export interface AgentLaunchExtras {
   /** Enable the CLI's own fs/shell tools and run in `spawnCwd`. */
   nativeLocal?: boolean
-  /** Operator directory for the agent process. Overlay temp still holds MCP config. */
+  /** Operator directory for the agent process. Overlay/runtime still holds MCP config. */
   spawnCwd?: string
   /** Appended to the system prompt without planting AGENTS.md in the project. */
   appendSystemPrompt?: string
@@ -54,6 +59,14 @@ export interface AgentLaunchExtras {
    * external CLIs read it here so a restart/config refresh keeps progress.
    */
   resumeSessions?: boolean
+  /** Start a brand-new conversation without auto-continuing a prior thread. */
+  freshSession?: boolean
+  /** Explicit native CLI session id to resume when supported by the launcher. */
+  resumeNativeSessionId?: string
+  /** App userData root for persistent workspaces, agent homes, and transient MCP runtime files. */
+  dataRoot?: string
+  /** Stable per-remote-host local workspace directory (replaces throwaway tmpdir overlays). */
+  workspaceDir?: string
 }
 
 const execFileAsync = promisify(execFile)
@@ -257,12 +270,46 @@ function isolatedAgentArgs(
 
 function prepareAgentFiles(
   hostContextMd: string | undefined,
-  withExtension: boolean
+  withExtension: boolean,
+  options?: { dataRoot?: string; workspaceDir?: string }
 ): {
-  overlayDir: string
+  cwdDir: string
+  mcpDir: string
   extensionPath: string | undefined
   cleanup: () => void
 } {
+  if (options?.dataRoot) {
+    const runtimeDir = resolveAgentRuntimeDir(options.dataRoot)
+    const mcpSessionDir = createRuntimeDir(options.dataRoot, 'pi-mcp')
+    const cwdDir = options.workspaceDir || mcpSessionDir.dir
+    if (hostContextMd !== undefined) {
+      writeFileSync(join(cwdDir, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
+    }
+    let extensionPath: string | undefined
+    if (withExtension) {
+      extensionPath = join(runtimeDir, 'devterm-mcp.mjs')
+      let needsWrite = true
+      try {
+        if (existsSync(extensionPath) && readFileSync(extensionPath, 'utf8') === PI_EXTENSION_SOURCE) {
+          needsWrite = false
+        }
+      } catch {
+        needsWrite = true
+      }
+      if (needsWrite) {
+        writeFileSync(extensionPath, PI_EXTENSION_SOURCE, { mode: 0o600 })
+      }
+    }
+    return {
+      cwdDir,
+      mcpDir: mcpSessionDir.dir,
+      extensionPath,
+      cleanup: () => {
+        mcpSessionDir.cleanup()
+      }
+    }
+  }
+
   const overlayDir = mkdtempSync(join(tmpdir(), 'devterm-agent-'))
   if (hostContextMd !== undefined) {
     writeFileSync(join(overlayDir, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
@@ -273,7 +320,8 @@ function prepareAgentFiles(
     writeFileSync(extensionPath, PI_EXTENSION_SOURCE, { mode: 0o600 })
   }
   return {
-    overlayDir,
+    cwdDir: overlayDir,
+    mcpDir: overlayDir,
     extensionPath,
     cleanup: () => {
       try {
@@ -510,11 +558,21 @@ async function finishPiLaunch(
   options?: BuiltinLaunchOptions
 ): Promise<AgentLaunchSpec> {
   const writeContext = options?.writeContextFile !== false && !options?.nativeLocal
-  const files = prepareAgentFiles(writeContext ? hostContextMd : undefined, true)
+  const files = prepareAgentFiles(writeContext ? hostContextMd : undefined, true, {
+    dataRoot: options?.dataRoot,
+    workspaceDir: options?.workspaceDir
+  })
   let appendPath = options?.appendSystemPromptPath
+  let cleanupAppend = () => undefined as void
   if (!appendPath && options?.appendSystemPrompt) {
-    appendPath = join(files.overlayDir, 'devterm-append-prompt.md')
-    writeFileSync(appendPath, options.appendSystemPrompt, { mode: 0o600 })
+    if (options.dataRoot) {
+      const rt = createRuntimeFile(options.dataRoot, 'pi-append', '.md', options.appendSystemPrompt)
+      appendPath = rt.path
+      cleanupAppend = rt.cleanup
+    } else {
+      appendPath = join(files.mcpDir, 'devterm-append-prompt.md')
+      writeFileSync(appendPath, options.appendSystemPrompt, { mode: 0o600 })
+    }
   }
   const args = isolatedAgentArgs(files.extensionPath, {
     ...options,
@@ -523,11 +581,11 @@ async function finishPiLaunch(
   return {
     bin,
     args: bundledCli ? [resolveBundledAgentCli(), ...args] : args,
-    cwd: options?.spawnCwd || files.overlayDir,
+    cwd: options?.spawnCwd || files.cwdDir,
     env: {
       DEVTERM_BRIDGE_URL: bridge.url,
       DEVTERM_BRIDGE_TOKEN: bridge.token,
-      DEVTERM_MCP_DIR: files.overlayDir,
+      DEVTERM_MCP_DIR: files.mcpDir,
       ...(bundledCli
         ? { DEVTERM_MODEL_FALLBACKS: JSON.stringify(options?.preferences?.fallbackModels ?? []) }
         : {})
@@ -535,21 +593,23 @@ async function finishPiLaunch(
     // isolatedAgentArgs appends a trailing initialPrompt when present, so the
     // new agent starts working without any PTY typing from the renderer.
     promptDelivered: Boolean(options?.initialPrompt?.replace(/\s+$/u, '')),
-    cleanup: files.cleanup
+    cleanup: () => {
+      cleanupAppend()
+      files.cleanup()
+    }
   }
 }
 
 export { buildAgentsMd }
 
 /**
- * Remove per-session agent temp dirs (`devterm-<kind>-*`) left behind by a
- * crash or kill — they hold the bridge bearer token, and codex sessions copy
- * `~/.codex/auth.json` into them. Explicit close already cleans up; this is
- * the crash-path backstop, called once when the agent IPC module initializes.
- * Only dirs older than a day are touched so a concurrently running second
- * instance's live session is never swept.
+ * Remove legacy per-session agent temp dirs (`devterm-<kind>-*`) left behind
+ * by older DevTerm builds or crashes — they held bridge bearer tokens and
+ * polluted `%TEMP%` / `/tmp`. Active sessions now live under `userData`
+ * (`agent-workspaces/` + `agent-runtime/`), so anything older than an hour in
+ * `tmpdir()` is safe to clean up on startup.
  */
-export function sweepStaleAgentTempDirs(maxAgeMs = 24 * 60 * 60 * 1000): void {
+export function sweepStaleAgentTempDirs(maxAgeMs = 60 * 60 * 1000): void {
   try {
     for (const entry of readdirSync(tmpdir())) {
       if (

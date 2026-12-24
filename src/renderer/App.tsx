@@ -928,7 +928,10 @@ export default function App() {
     }
   }, [keybindings, isMac])
   const toggleLibrary = (id: LibraryId) => {
-    setLibrary((cur) => (cur === id ? null : id))
+    setLibrary((cur) => {
+      if (id === 'agents' || cur === 'agents') setSelectedHistoryId(null)
+      return cur === id ? null : id
+    })
   }
   return (
     <div className="app" data-zen={zenMode ? 'on' : undefined}>

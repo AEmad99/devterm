@@ -20,6 +20,7 @@ import {
   windowsCandidates
 } from './resolve-cli'
 import { buildMuseMd } from './context'
+import { createRuntimeDir, resolveAgentHomeDir } from './workspace-dirs'
 
 /**
  * Muse supports none|minimal|low|medium|high|xhigh|max|ultra. DevTerm's
@@ -202,13 +203,32 @@ export async function prepareMuseLaunch(
   bridge: BridgeInfo,
   extras?: AgentLaunchExtras
 ): Promise<AgentLaunchSpec> {
-  const overlay = mkdtempSync(join(tmpdir(), 'devterm-muse-'))
-  const configHome = join(overlay, 'config')
+  let overlay: string | undefined
+  let configHome: string
+  let dataHome: string | undefined
+  let cwd: string
+  let cleanupConfig: () => void
+
+  if (extras?.dataRoot) {
+    const rt = createRuntimeDir(extras.dataRoot, 'muse-config')
+    configHome = rt.dir
+    cleanupConfig = rt.cleanup
+    dataHome = join(resolveAgentHomeDir(extras.dataRoot, 'muse'), 'data')
+    mkdirSync(dataHome, { recursive: true })
+    cwd = extras.spawnCwd || extras.workspaceDir || mkdtempSync(join(tmpdir(), 'devterm-muse-'))
+    if (!extras.spawnCwd && !extras.workspaceDir) overlay = cwd
+  } else {
+    overlay = mkdtempSync(join(tmpdir(), 'devterm-muse-'))
+    configHome = join(overlay, 'config')
+    cwd = extras?.spawnCwd || overlay
+    cleanupConfig = () => undefined
+  }
+
   const museConfigDir = join(configHome, 'muse')
   mkdirSync(museConfigDir, { recursive: true })
 
   if (!extras?.nativeLocal) {
-    writeFileSync(join(overlay, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
+    writeFileSync(join(cwd, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
   }
   const sourceSettingsPath = findMuseSettingsPath()
   const isolatedSettingsPath = join(museConfigDir, 'settings.json')
@@ -229,8 +249,6 @@ export async function prepareMuseLaunch(
   const prompt = extras?.initialPrompt?.replace(/\s+$/u, '')
   let promptDelivered = false
   if (prompt && prompt.length <= MUSE_PROMPT_ARG_LIMIT) {
-    // Muse treats a positional prompt as the first message of its interactive
-    // TUI. `muse exec` is intentionally not used here.
     args.push(prompt)
     promptDelivered = true
   }
@@ -238,20 +256,22 @@ export async function prepareMuseLaunch(
   return {
     bin: await resolveMuseBin(),
     args,
-    cwd: extras?.spawnCwd || overlay,
+    cwd,
     env: {
-      // Avoid the installer's background update process while its launcher is
-      // running inside a session-owned temporary directory.
       MUSE_NO_AUTO_UPDATE: '1',
       XDG_CONFIG_HOME: configHome,
+      ...(dataHome ? { XDG_DATA_HOME: dataHome } : {}),
       ...(authPath ? { MUSE_AUTH_PATH: authPath } : {})
     },
     promptDelivered,
     cleanup: () => {
-      try {
-        rmSync(overlay, { recursive: true, force: true })
-      } catch {
-        /* ignore */
+      cleanupConfig()
+      if (overlay) {
+        try {
+          rmSync(overlay, { recursive: true, force: true })
+        } catch {
+          /* ignore */
+        }
       }
     }
   }

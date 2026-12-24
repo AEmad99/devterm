@@ -1,4 +1,4 @@
-import type { AgentHistorySession, AgentKind } from '@shared/types'
+import type { AgentExecutionMode, AgentHistorySession, AgentKind } from '@shared/types'
 import { useLayout, DEFAULT_GROUP } from '../store/layout'
 import { useSessions } from '../store/sessions'
 import { toast } from '../store/toasts'
@@ -44,10 +44,23 @@ export function formatRelativeTime(ts: number): string {
  *   `resumeHistoryId` set so AgentPane restores both native transcript and
  *   continuity memory.
  * - For remote history linked to a saved SSH connection, reconnect and open
- *   the agent with `resumeHistoryId`.
+ *   the agent with `resumeHistoryId` (and optionally `executionMode: 'remote-native'`
+ *   to resume a pre-existing remote CLI session directly on the host).
  */
-export async function resumeHistorySession(entry: AgentHistorySession): Promise<boolean> {
+export async function resumeHistorySession(
+  entry: AgentHistorySession,
+  opts?: { executionMode?: AgentExecutionMode }
+): Promise<boolean> {
   const sessionsState = useSessions.getState()
+  const nativeResumeId =
+    entry.origin && entry.origin !== 'devterm' ? entry.nativeSessionId : undefined
+  const launchPayload = {
+    prompt: '',
+    resumeHistoryId: entry.id,
+    executionMode: opts?.executionMode,
+    resumeNativeSessionId: nativeResumeId
+  }
+
   const existing = entry.lastLiveSessionId
     ? sessionsState.sessions.find((s) => s.id === entry.lastLiveSessionId && !s.closed)
     : undefined
@@ -56,11 +69,12 @@ export async function resumeHistorySession(entry: AgentHistorySession): Promise<
     useLayout.getState().setActiveGroup(existing.groupId ?? DEFAULT_GROUP)
     sessionsState.setActive(existing.id)
     focusTerminal(existing.id)
-    sessionsState.setAgentLaunch(existing.id, {
-      prompt: '',
-      resumeHistoryId: entry.id
-    })
+    sessionsState.setAgentLaunch(existing.id, launchPayload)
     if (existing.agentUiMode) {
+      sessionsState.setAgentUi(existing.id, {
+        kind: entry.kind,
+        executionMode: opts?.executionMode
+      })
       sessionsState.bumpAgentRestart(existing.id)
     } else {
       await setAgentUiMode(existing.id, 'docked', { kind: entry.kind, title: existing.title })
@@ -73,11 +87,37 @@ export async function resumeHistorySession(entry: AgentHistorySession): Promise<
       cwd: entry.cwd,
       groupId: useLayout.getState().activeGroupId
     })
-    sessionsState.setAgentLaunch(sid, {
-      prompt: '',
-      resumeHistoryId: entry.id
-    })
+    sessionsState.setAgentLaunch(sid, launchPayload)
     await setAgentUiMode(sid, 'docked', { kind: entry.kind, title: entry.title })
+    return true
+  }
+
+  // Prefer an already-live remote SSH session matching this connection or host
+  // so resuming a remote-host session doesn't open a duplicate SSH tab.
+  const hostMatch = sessionsState.sessions.find(
+    (s) =>
+      s.kind === 'remote' &&
+      !s.closed &&
+      s.context &&
+      ((entry.connectionId && s.connectionId === entry.connectionId) ||
+        s.context.hostname === entry.hostLabel ||
+        s.title === entry.hostLabel ||
+        entry.hostLabel.endsWith(`@${s.context.hostname}`))
+  )
+  if (hostMatch) {
+    useLayout.getState().setActiveGroup(hostMatch.groupId ?? DEFAULT_GROUP)
+    sessionsState.setActive(hostMatch.id)
+    focusTerminal(hostMatch.id)
+    sessionsState.setAgentLaunch(hostMatch.id, launchPayload)
+    if (hostMatch.agentUiMode) {
+      sessionsState.setAgentUi(hostMatch.id, {
+        kind: entry.kind,
+        executionMode: opts?.executionMode
+      })
+      sessionsState.bumpAgentRestart(hostMatch.id)
+    } else {
+      await setAgentUiMode(hostMatch.id, 'docked', { kind: entry.kind, title: hostMatch.title })
+    }
     return true
   }
 
@@ -94,37 +134,10 @@ export async function resumeHistorySession(entry: AgentHistorySession): Promise<
         groupId: useLayout.getState().activeGroupId
       })
       if (!sid) return false
-      sessionsState.setAgentLaunch(sid, {
-        prompt: '',
-        resumeHistoryId: entry.id
-      })
+      sessionsState.setAgentLaunch(sid, launchPayload)
       await setAgentUiMode(sid, 'docked', { kind: entry.kind, title: match.name })
       return true
     }
-  }
-
-  // Ad-hoc remote with no saved connection: check if a live session matches the host.
-  const hostMatch = sessionsState.sessions.find(
-    (s) =>
-      s.kind === 'remote' &&
-      !s.closed &&
-      s.context &&
-      (s.context.hostname === entry.hostLabel || s.title === entry.hostLabel)
-  )
-  if (hostMatch) {
-    useLayout.getState().setActiveGroup(hostMatch.groupId ?? DEFAULT_GROUP)
-    sessionsState.setActive(hostMatch.id)
-    focusTerminal(hostMatch.id)
-    sessionsState.setAgentLaunch(hostMatch.id, {
-      prompt: '',
-      resumeHistoryId: entry.id
-    })
-    if (hostMatch.agentUiMode) {
-      sessionsState.bumpAgentRestart(hostMatch.id)
-    } else {
-      await setAgentUiMode(hostMatch.id, 'docked', { kind: entry.kind, title: hostMatch.title })
-    }
-    return true
   }
 
   toast(

@@ -8,7 +8,10 @@ import {
   type AgentDelegateRequest,
   type AgentDelegateResult,
   type AgentEffort,
+  type AgentExecutionMode,
+  type AgentHistoryDetail,
   type AgentHistoryFilter,
+  type AgentHistoryRemoteScanResult,
   type AgentListEntry,
   type AgentBridgeStatus,
   type AgentOpenOpts,
@@ -40,6 +43,9 @@ import {
   sweepStaleAgentTempDirs,
   type AgentLaunchExtras
 } from '../agent/launch'
+import { resolveAgentWorkspaceDir, sweepStaleRuntimeFiles } from '../agent/workspace-dirs'
+import { fetchRemoteTranscriptContent, scanRemoteAgentSessions } from '../agent/remote-sessions'
+import { buildRemoteNativeAgentCommand } from '../agent/remote-native'
 import { buildLocalNativeMd, localBrowserToolPrefix } from '../agent/context'
 import {
   assertAgentBinAvailable,
@@ -67,7 +73,8 @@ import { broadcast } from './broadcast'
 import { loadAppIcon, resolveAppIconPath } from '../app-icon'
 
 interface AgentSession {
-  bridge: McpBridge
+  bridge?: McpBridge
+  executionMode: AgentExecutionMode
   ptyId: string
   cleanup: () => void
   /** True between SSH `closed` and `reconnected`. Tools return a clear retry-msg. */
@@ -197,10 +204,11 @@ export function registerAgentIpc(
   pty: PtyManager,
   getWindow: () => BrowserWindow | null
 ): AgentController {
-  // Crash-path backstop: per-session temp dirs hold the bridge bearer token
-  // (and codex sessions a copy of ~/.codex/auth.json); explicit close removes
-  // them, a crash doesn't. Sweep day-old leftovers once at startup.
+  // Crash-path backstop: sweep legacy tmpdir() agent directories and any stale
+  // per-run MCP credential files under userData/agent-runtime/.
+  const dataRoot = app.getPath('userData')
   sweepStaleAgentTempDirs()
+  sweepStaleRuntimeFiles(dataRoot)
 
   const sessions = new Map<string, AgentSession>()
   let historyNotifyTimer: ReturnType<typeof setTimeout> | undefined
@@ -212,8 +220,9 @@ export function registerAgentIpc(
     }, 150)
   }
   const historyStore = new AgentHistoryStore({
-    baseDir: app.getPath('userData'),
-    nativeSessionDir: join(app.getPath('userData'), 'agent-sessions'),
+    baseDir: dataRoot,
+    nativeSessionDir: join(dataRoot, 'agent-sessions'),
+    scanGlobalCliHomes: true,
     onChanged: scheduleHistoryNotify
   })
 
@@ -230,6 +239,50 @@ export function registerAgentIpc(
     IPC.agentHistoryDelete,
     (_e, id: string, opts?: { deleteNative?: boolean }) =>
       typeof id === 'string' && id ? historyStore.delete(id, opts) : false
+  )
+  ipcMain.handle(
+    IPC.agentHistoryScanRemote,
+    async (_e, sshSessionId: string): Promise<AgentHistoryRemoteScanResult> => {
+      if (typeof sshSessionId !== 'string' || !sshSessionId) {
+        return { discovered: 0, sessions: [], error: 'Missing SSH session id.' }
+      }
+      const ctx = ssh.getContext(sshSessionId)
+      if (!ctx) {
+        return { discovered: 0, sessions: [], error: 'SSH session is not connected.' }
+      }
+      const profile = ssh.getProfile(sshSessionId)
+      const hostKey = deriveAgentSessionId(sshSessionId, profile)
+      const hostLabel = profile
+        ? `${profile.username}@${profile.host}${profile.port && profile.port !== 22 ? `:${profile.port}` : ''}`
+        : ctx.hostname || 'remote'
+      const scanned = await scanRemoteAgentSessions(ssh, sshSessionId, {
+        hostKey,
+        hostLabel,
+        connectionId: profile?.id
+      })
+      const upserted = historyStore.upsertRemoteDiscoveredSessions(scanned.sessions)
+      return {
+        discovered: upserted.length,
+        sessions: upserted,
+        ...(scanned.error ? { error: scanned.error } : {})
+      }
+    }
+  )
+  ipcMain.handle(
+    IPC.agentHistoryFetchRemote,
+    async (_e, historyId: string, sshSessionId: string): Promise<AgentHistoryDetail | null> => {
+      if (typeof historyId !== 'string' || !historyId) return null
+      const existing = historyStore.get(historyId)
+      if (!existing) return null
+      if (!existing.session.remoteTranscriptPath) return existing
+      if (typeof sshSessionId !== 'string' || !sshSessionId) return existing
+      const raw = await fetchRemoteTranscriptContent(
+        ssh,
+        sshSessionId,
+        existing.session.remoteTranscriptPath
+      )
+      return historyStore.hydrateRemoteTranscript(historyId, raw)
+    }
   )
   ipcMain.on(IPC.agentHistoryRecordPrompt, (_e, sessionId: string, prompt: string) => {
     if (typeof sessionId !== 'string' || typeof prompt !== 'string') return
@@ -434,7 +487,7 @@ export function registerAgentIpc(
     // also what keeps orphaned ports / heartbeat intervals from accumulating
     // across retries.
     try {
-      await s.bridge.stop()
+      if (s.bridge) await s.bridge.stop()
     } catch {
       /* bridge may already be stopped */
     }
@@ -471,7 +524,7 @@ export function registerAgentIpc(
         kind: opts.kind,
         title: opts.title ?? `${agentKindLabel(opts.kind)} agent`,
         cwd: cwds.get(sessionId) ?? opts.cwd,
-        bridge: session.bridge.getStatus().state,
+        bridge: session.bridge?.getStatus().state ?? 'connected',
         lastTask: latest ? `${latest.tool}${latest.detail ? `: ${latest.detail}` : ''}` : undefined,
         isSelf: sessionId === sourceSessionId
       })
@@ -641,7 +694,7 @@ export function registerAgentIpc(
   const waitForAgentReady = async (agent: AgentSession): Promise<void> => {
     const start = Date.now()
     while (Date.now() - start < AGENT_READY_WAIT_MS) {
-      const state = agent.bridge.getStatus().state
+      const state = agent.bridge?.getStatus().state ?? 'connected'
       // A listening bridge only means the HTTP server exists. Wait for the
       // CLI's MCP handshake so a follow-up cannot land in its startup banner.
       if (state === 'connected') return
@@ -727,24 +780,33 @@ export function registerAgentIpc(
       // Reattach path: UI mode changes (dock / float / hide) must not kill a
       // healthy agent. But only reuse the running process when it actually
       // matches the request — a different agent kind/provider, a switch between
-      // the local and SSH surfaces, or a dead bridge must fall through to a
-      // fresh launch. Reusing in those cases left the pane showing the old (or
-      // a crashed) process while the UI believed the new config had applied.
+      // local/remote or execution mode, or a dead bridge must fall through to a
+      // fresh launch.
       if (existing && !opts.forceRestart && !existing.agentExited) {
-        const bridge = existing.bridge.getStatus()
+        const bridge = existing.bridge?.getStatus() ??
+          existing.lastBridgeStatus ?? {
+            state: 'connected' as const,
+            activeStreams: 1
+          }
         const runningKind = existing.lastOpts?.kind
         const runningSurface = existing.lastOpts?.sessionKind ?? 'remote'
         const requestedSurface = opts.sessionKind ?? 'remote'
+        const requestedMode: AgentExecutionMode =
+          requestedSurface === 'local'
+            ? 'local-bridge'
+            : (opts.executionMode ?? opts.preferences?.remoteExecutionMode ?? 'local-bridge')
         const bridgeDead = bridge.state === 'stopped' || bridge.state === 'error'
         const sameProcess =
           !bridgeDead &&
           (runningKind === undefined || runningKind === opts.kind) &&
-          runningSurface === requestedSurface
+          runningSurface === requestedSurface &&
+          existing.executionMode === requestedMode
         if (sameProcess) {
           return {
             ptyId: existing.ptyId,
             mcpUrl: bridge.mcpUrl ?? '',
             reused: true,
+            executionMode: existing.executionMode,
             historyId: existing.historyId,
             resumedFromHistory: existing.resumedFromHistory,
             memoryHint: existing.memoryHint
@@ -752,8 +814,8 @@ export function registerAgentIpc(
         }
       }
       // Close any previous session for the same id (Restart button, kind switch,
-      // or dead-bridge recovery). Await so the old bridge / temp dir are fully
-      // gone before we allocate new ones.
+      // or dead-bridge recovery). Await so the old bridge / runtime files are
+      // fully gone before we allocate new ones.
       if (sessions.has(opts.sessionId)) await closeOne(opts.sessionId)
       return launchAgent(opts)
     })
@@ -798,13 +860,42 @@ export function registerAgentIpc(
     opts: AgentOpenOpts,
     reusePtyId?: string
   ): Promise<AgentOpenResult> => {
-    // Local agents run on this workstation; remote agents over the session's
-    // ssh2 client. Browser tools are host-agnostic and work on both.
+    // Local agents run on this workstation; remote agents run either locally
+    // over the MCP bridge (`local-bridge`) or directly on the remote host over
+    // a dedicated SSH PTY channel (`remote-native`).
     const isLocal = opts.sessionKind === 'local'
     const context = isLocal ? buildLocalContext() : ssh.getContext(opts.sessionId)
     if (!context) throw new Error('Connect the SSH session before opening the agent.')
 
     if (opts.cwd) cwds.set(opts.sessionId, opts.cwd)
+
+    const executionMode: AgentExecutionMode = isLocal
+      ? 'local-bridge'
+      : (opts.executionMode ?? opts.preferences?.remoteExecutionMode ?? 'local-bridge')
+
+    // If the operator is resuming a session discovered on the remote host and
+    // we haven't cached its transcript locally yet, hydrate it over SSH before
+    // building the continuity brief.
+    if (!isLocal && opts.resumeHistoryId) {
+      const existing = historyStore.get(opts.resumeHistoryId)
+      if (
+        existing &&
+        existing.session.origin === 'remote-host' &&
+        existing.session.remoteTranscriptPath &&
+        existing.entries.length === 0
+      ) {
+        try {
+          const raw = await fetchRemoteTranscriptContent(
+            ssh,
+            opts.sessionId,
+            existing.session.remoteTranscriptPath
+          )
+          historyStore.hydrateRemoteTranscript(opts.resumeHistoryId, raw)
+        } catch (err) {
+          console.warn('[agent-history] failed to hydrate remote transcript on resume:', err)
+        }
+      }
+    }
 
     const policy = new Policy(opts.mode ?? 'full', (sessionId, command) =>
       approvalRules.match(sessionId, command).then((r) => (r ? { outcome: r.outcome } : undefined))
@@ -840,275 +931,253 @@ export function registerAgentIpc(
       resumeHistoryId: opts.resumeHistoryId,
       freshSession: opts.freshSession
     })
-    const localSystemPrompt = isLocal
-      ? [
-          buildLocalNativeMd(context, {
-            cwd: spawnCwd,
-            browserTools: browserOn,
-            agentHandoff: handoffOn,
-            toolPrefix: localBrowserToolPrefix(opts.kind)
-          }),
-          historyPrep.continuityBrief
-        ]
-          .filter(Boolean)
-          .join('\n\n')
-      : undefined
+
+    // Only forward a native CLI session ID (e.g. Claude/Codex/Cursor UUID) when
+    // explicitly provided or when resuming a native transcript of the same CLI.
+    const nativeResumeForCli = opts.freshSession
+      ? undefined
+      : opts.resumeNativeSessionId?.trim() ||
+        (historyPrep.resumedFromHistory &&
+        historyPrep.session.origin !== 'devterm' &&
+        historyPrep.session.kind === opts.kind &&
+        historyPrep.session.nativeSessionId
+          ? historyPrep.session.nativeSessionId
+          : undefined)
+
     const effectivePreferences =
       opts.preferences && opts.resumeHistoryId
         ? { ...opts.preferences, resumeSessions: true }
         : opts.preferences
-    const extras: AgentLaunchExtras = {
-      model: opts.model,
-      preferences: effectivePreferences,
-      effort: opts.effort,
-      initialPrompt: opts.initialPrompt,
-      resumeSessions: effectiveResume,
-      ...(isLocal
-        ? {
-            nativeLocal: true,
-            spawnCwd,
-            appendSystemPrompt: localSystemPrompt
-          }
-        : {})
-    }
-    const remoteBriefing = (builder: typeof buildAgentsMd) => {
-      const base = builder(context, airGapped, cwds.get(opts.sessionId))
-      return historyPrep.continuityBrief ? `${base}\n\n${historyPrep.continuityBrief}` : base
-    }
-    const bridge = new McpBridge(
-      {
-        sessionId: opts.sessionId,
-        host: isLocal
-          ? new LocalHostBackend()
-          : new SshHostBackend(
-              ssh,
-              opts.sessionId,
-              () => sessions.get(opts.sessionId)?.sshDown ?? false
-            ),
-        getContext: () =>
-          isLocal
-            ? (sessions.get(opts.sessionId)?.lastContext ?? context)
-            : (ssh.getContext(opts.sessionId) ?? context),
-        hostDown: () => (isLocal ? false : (sessions.get(opts.sessionId)?.sshDown ?? false)),
-        airGapped,
-        policy,
-        getCwd: () => cwds.get(opts.sessionId),
-        confirm: (tool, detail) => confirm(opts.sessionId, tool, detail),
-        browser: { service: browserControl(), enabled: browserOn },
-        agentHandoff: isLocal
-          ? {
-              enabled: handoffOn,
-              list: () => listLocalAgents(opts.sessionId),
-              delegate: (input) => delegateFrom(opts.sessionId, input),
-              message: (targetSessionId, message) =>
-                messageLocalAgent(opts.sessionId, targetSessionId, message)
-            }
-          : undefined,
-        // Local agents use built-in fs/shell tools. MCP is browser-only.
-        hostTools: !isLocal
-      },
-      (status) => {
-        // Cache the latest status so the SSH status listener can mirror a
-        // paused/connected state without re-deriving it.
-        const sess = sessions.get(opts.sessionId)
-        if (sess) sess.lastBridgeStatus = status
-        sendBridgeStatus(opts.sessionId, status)
-      }
-    )
 
+    let bridge: McpBridge | undefined
     let spec: Awaited<ReturnType<typeof prepareAgentLaunch>> | undefined
     let historyDispose: (() => void) | undefined
+    let cleanupFn: () => void = () => undefined
+    let ptyId: string
+    let mcpUrl = ''
+    let promptDelivered: boolean | undefined
+    let initialBridgeStatus: AgentBridgeStatus | undefined
+
     try {
-      const info = await bridge.start()
-      const persistentSessionId = historyPrep.nativeSessionId
-      const piOpts = {
-        preferences: effectivePreferences,
-        sessionDir: join(app.getPath('userData'), 'agent-sessions'),
-        sessionId: persistentSessionId,
-        ...extras,
-        approveProject: isLocal
-      }
-      spec =
-        opts.kind === 'devterm'
-          ? await (async () => {
-              mkdirSync(piOpts.sessionDir, { recursive: true })
-              return prepareBuiltinAgentLaunch(remoteBriefing(buildAgentsMd), info, piOpts)
-            })()
-          : opts.kind === 'claude'
-            ? await prepareClaudeLaunch(remoteBriefing(buildClaudeMd), info, extras)
-            : opts.kind === 'kimi'
-              ? await prepareKimiLaunch(remoteBriefing(buildKimiMd), info, extras)
-              : opts.kind === 'opencode'
-                ? await prepareOpencodeLaunch(remoteBriefing(buildOpencodeMd), info, extras)
-                : opts.kind === 'grok'
-                  ? prepareGrokLaunch(remoteBriefing(buildGrokMd), info, extras)
-                  : opts.kind === 'codex'
-                    ? prepareCodexLaunch(remoteBriefing(buildCodexMd), info, extras)
-                    : opts.kind === 'antigravity'
-                      ? await prepareAntigravityLaunch(
-                          remoteBriefing(buildAntigravityMd),
-                          info,
-                          extras
-                        )
-                      : opts.kind === 'muse'
-                        ? await prepareMuseLaunch(remoteBriefing(buildMuseMd), info, extras)
-                        : opts.kind === 'cursor'
-                          ? prepareCursorLaunch(remoteBriefing(buildCursorMd), info, extras)
-                          : await (async () => {
-                              mkdirSync(piOpts.sessionDir, { recursive: true })
-                              return prepareAgentLaunch(remoteBriefing(buildAgentsMd), info, piOpts)
-                            })()
-      const bin = assertAgentBinPath(opts.kind, spec.bin)
-      const env = opts.kind === 'devterm' ? spec.env : withBinDirOnPath(spec.env, bin)
-      const { id: ptyId } = pty.create(
-        {
-          shell: bin,
-          args: spec.args,
-          cwd: spec.cwd,
-          env,
-          cols: opts.cols,
-          rows: opts.rows
-        },
-        reusePtyId
-      )
-
-      // Remote only: track SSH state so tool calls can return a clear
-      // reconnect message instead of "unknown session". Local agents have no
-      // transport to drop.
-      const sshDispose = isLocal
-        ? undefined
-        : ssh.addStatusListener(opts.sessionId, (status: SSHStatus) => {
-            const sess = sessions.get(opts.sessionId)
-            if (!sess) return
-            // Track SSH state so tool calls can return a clear reconnect message
-            // instead of "unknown session" (which the agent used to read as a
-            // hard failure and crash on).
-            if (status.type === 'closed') {
-              sess.sshDown = true
-              sendBridgeStatus(opts.sessionId, {
-                ...(sess.lastBridgeStatus ?? {
-                  state: 'disconnected',
-                  mcpUrl: undefined,
-                  message: 'SSH disconnected',
-                  lastActivityAt: undefined,
-                  lastHeartbeatAt: undefined,
-                  activeStreams: 0
-                }),
-                state: 'disconnected',
-                message: 'SSH disconnected; reconnecting…'
-              })
-            } else if (status.type === 'reconnecting') {
-              sess.sshDown = true
-              sendBridgeStatus(opts.sessionId, {
-                ...(sess.lastBridgeStatus ?? {
-                  state: 'disconnected',
-                  mcpUrl: undefined,
-                  message: 'SSH reconnecting',
-                  lastActivityAt: undefined,
-                  lastHeartbeatAt: undefined,
-                  activeStreams: 0
-                }),
-                state: 'disconnected',
-                message: `SSH reconnecting (attempt ${status.attempt}/${status.maxAttempts})…`
-              })
-            } else if (status.type === 'reconnected') {
-              sess.sshDown = false
-              // Refresh the cached host context now that a fresh detectRemoteContext
-              // has run on the new ssh2 client; tool handlers read this through
-              // `getContext()`.
-              const fresh = ssh.getContext(opts.sessionId)
-              if (fresh) sess.lastContext = fresh
-              sendBridgeStatus(opts.sessionId, {
-                ...(sess.lastBridgeStatus ?? {
-                  state: 'connected',
-                  mcpUrl: undefined,
-                  message: 'SSH reconnected',
-                  lastActivityAt: Date.now(),
-                  lastHeartbeatAt: undefined,
-                  activeStreams: 0
-                }),
-                state: 'connected',
-                message: `SSH reconnected (attempt ${status.attempt})`
-              })
-              // If the agent process died while SSH was down (most agents exit
-              // when their MCP tool loop can't make progress), relaunch it now
-              // that the connection is back. The renderer's pane stays mounted;
-              // the new PTY binds to the same pane id.
-              if (sess.agentExited && sess.lastOpts) {
-                sess.agentExited = false
-                const restartOpts = {
-                  ...sess.lastOpts,
-                  cwd: cwds.get(opts.sessionId) ?? sess.lastOpts.cwd
-                }
-                const stablePtyId = sess.ptyId
-                // Enqueue so a concurrent agent:open (Restart button) cannot race
-                // this relaunch and leak a second bridge/tempdir.
-                void enqueueLaunch(opts.sessionId, async () => {
-                  // Fully retire the old bridge/listeners/temp directory before
-                  // replacing the process. Reuse the PTY id so the renderer's
-                  // existing per-id data/exit subscriptions remain valid.
-                  await closeOne(opts.sessionId)
-                  return launchAgent(restartOpts, stablePtyId)
-                }).catch((err) => {
-                  sendBridgeStatus(opts.sessionId, {
-                    state: 'error',
-                    mcpUrl: undefined,
-                    message: `Auto-restart after reconnect failed: ${(err as Error).message}`,
-                    lastActivityAt: Date.now(),
-                    lastHeartbeatAt: undefined,
-                    activeStreams: 0
-                  })
-                })
-              }
-            } else if (status.type === 'reconnect-failed') {
-              sendBridgeStatus(opts.sessionId, {
-                ...(sess.lastBridgeStatus ?? {
-                  state: 'error',
-                  mcpUrl: undefined,
-                  message: 'SSH reconnect failed',
-                  lastActivityAt: undefined,
-                  lastHeartbeatAt: undefined,
-                  activeStreams: 0
-                }),
-                state: 'error',
-                message: `SSH reconnect failed: ${status.reason}`
-              })
-            }
-          })
-
-      const ptyDispose = pty.addExitListener(ptyId, () => {
-        const sess = sessions.get(opts.sessionId)
-        if (!sess) return
-        sess.agentExited = true
-        // Don't tear down the bridge here yet: if SSH reconnects shortly, we
-        // want to restart the agent in place. closeOne will clean up the
-        // bridge + temp dir when the renderer explicitly closes the pane
-        // (or the window quits via closeAll).
-        sendBridgeStatus(opts.sessionId, {
-          ...(sess.lastBridgeStatus ?? {
-            state: 'stopped',
-            mcpUrl: undefined,
-            message: 'Agent exited',
-            lastActivityAt: undefined,
-            lastHeartbeatAt: undefined,
-            activeStreams: 0
-          }),
-          state: 'stopped',
-          message: 'Agent process exited'
+      if (executionMode === 'remote-native') {
+        const cmdSpec = buildRemoteNativeAgentCommand({
+          kind: opts.kind,
+          os: context.os,
+          cwd: cwds.get(opts.sessionId) ?? opts.cwd,
+          model: opts.model ?? opts.preferences?.model,
+          effort: opts.effort,
+          resumeSessions: effectiveResume,
+          freshSession: opts.freshSession,
+          resumeNativeSessionId: nativeResumeForCli,
+          initialPrompt: opts.initialPrompt
         })
-      })
+        promptDelivered = cmdSpec.promptDelivered
+
+        const earlyChunks: string[] = []
+        let earlyExit: number | undefined
+        const sink: {
+          attached?: {
+            id: string
+            emitData: (data: string) => void
+            emitExit: (exitCode: number | undefined, signal?: number) => void
+          }
+        } = {}
+
+        const aux = await ssh.openAuxShell(opts.sessionId, {
+          cols: opts.cols,
+          rows: opts.rows,
+          command: cmdSpec.command,
+          onData: (chunk) => {
+            if (sink.attached) sink.attached.emitData(chunk)
+            else earlyChunks.push(chunk)
+          },
+          onExit: (code) => {
+            if (sink.attached) sink.attached.emitExit(code)
+            else earlyExit = code
+          }
+        })
+
+        const attached = pty.attachExternal(
+          {
+            write: aux.write,
+            resize: aux.resize,
+            kill: aux.close
+          },
+          reusePtyId
+        )
+        sink.attached = attached
+        ptyId = attached.id
+        cleanupFn = () => {
+          try {
+            aux.close()
+          } catch {
+            /* ignore */
+          }
+        }
+        for (const chunk of earlyChunks) attached.emitData(chunk)
+        if (earlyExit !== undefined) attached.emitExit(earlyExit)
+
+        initialBridgeStatus = {
+          state: 'connected',
+          mcpUrl: undefined,
+          message: 'Running CLI directly on remote host',
+          lastActivityAt: Date.now(),
+          lastHeartbeatAt: undefined,
+          activeStreams: 1
+        }
+        sendBridgeStatus(opts.sessionId, initialBridgeStatus)
+      } else {
+        const workspaceDir = isLocal
+          ? undefined
+          : resolveAgentWorkspaceDir(dataRoot, defaultMemoryKey, {
+              hostLabel,
+              connectionId: profile?.id
+            })
+        const localSystemPrompt = isLocal
+          ? [
+              buildLocalNativeMd(context, {
+                cwd: spawnCwd,
+                browserTools: browserOn,
+                agentHandoff: handoffOn,
+                toolPrefix: localBrowserToolPrefix(opts.kind)
+              }),
+              historyPrep.continuityBrief
+            ]
+              .filter(Boolean)
+              .join('\n\n')
+          : undefined
+        const extras: AgentLaunchExtras = {
+          model: opts.model,
+          preferences: effectivePreferences,
+          effort: opts.effort,
+          initialPrompt: opts.initialPrompt,
+          resumeSessions: effectiveResume,
+          freshSession: opts.freshSession,
+          resumeNativeSessionId: nativeResumeForCli,
+          dataRoot,
+          workspaceDir,
+          ...(isLocal
+            ? {
+                nativeLocal: true,
+                spawnCwd,
+                appendSystemPrompt: localSystemPrompt
+              }
+            : {})
+        }
+        const remoteBriefing = (builder: typeof buildAgentsMd) => {
+          const base = builder(context, airGapped, cwds.get(opts.sessionId))
+          return historyPrep.continuityBrief ? `${base}\n\n${historyPrep.continuityBrief}` : base
+        }
+        bridge = new McpBridge(
+          {
+            sessionId: opts.sessionId,
+            host: isLocal
+              ? new LocalHostBackend()
+              : new SshHostBackend(
+                  ssh,
+                  opts.sessionId,
+                  () => sessions.get(opts.sessionId)?.sshDown ?? false
+                ),
+            getContext: () =>
+              isLocal
+                ? (sessions.get(opts.sessionId)?.lastContext ?? context)
+                : (ssh.getContext(opts.sessionId) ?? context),
+            hostDown: () => (isLocal ? false : (sessions.get(opts.sessionId)?.sshDown ?? false)),
+            airGapped,
+            policy,
+            getCwd: () => cwds.get(opts.sessionId),
+            confirm: (tool, detail) => confirm(opts.sessionId, tool, detail),
+            browser: { service: browserControl(), enabled: browserOn },
+            agentHandoff: isLocal
+              ? {
+                  enabled: handoffOn,
+                  list: () => listLocalAgents(opts.sessionId),
+                  delegate: (input) => delegateFrom(opts.sessionId, input),
+                  message: (targetSessionId, message) =>
+                    messageLocalAgent(opts.sessionId, targetSessionId, message)
+                }
+              : undefined,
+            // Local agents use built-in fs/shell tools. MCP is browser-only.
+            hostTools: !isLocal
+          },
+          (status) => {
+            // Cache the latest status so the SSH status listener can mirror a
+            // paused/connected state without re-deriving it.
+            const sess = sessions.get(opts.sessionId)
+            if (sess) sess.lastBridgeStatus = status
+            sendBridgeStatus(opts.sessionId, status)
+          }
+        )
+
+        const info = await bridge.start()
+        mcpUrl = info.url
+        const persistentSessionId = historyPrep.nativeSessionId
+        const piOpts = {
+          preferences: effectivePreferences,
+          sessionDir: join(dataRoot, 'agent-sessions'),
+          sessionId: persistentSessionId,
+          ...extras,
+          approveProject: isLocal
+        }
+        spec =
+          opts.kind === 'devterm'
+            ? await (async () => {
+                mkdirSync(piOpts.sessionDir, { recursive: true })
+                return prepareBuiltinAgentLaunch(remoteBriefing(buildAgentsMd), info, piOpts)
+              })()
+            : opts.kind === 'claude'
+              ? await prepareClaudeLaunch(remoteBriefing(buildClaudeMd), info, extras)
+              : opts.kind === 'kimi'
+                ? await prepareKimiLaunch(remoteBriefing(buildKimiMd), info, extras)
+                : opts.kind === 'opencode'
+                  ? await prepareOpencodeLaunch(remoteBriefing(buildOpencodeMd), info, extras)
+                  : opts.kind === 'grok'
+                    ? prepareGrokLaunch(remoteBriefing(buildGrokMd), info, extras)
+                    : opts.kind === 'codex'
+                      ? prepareCodexLaunch(remoteBriefing(buildCodexMd), info, extras)
+                      : opts.kind === 'antigravity'
+                        ? await prepareAntigravityLaunch(
+                            remoteBriefing(buildAntigravityMd),
+                            info,
+                            extras
+                          )
+                        : opts.kind === 'muse'
+                          ? await prepareMuseLaunch(remoteBriefing(buildMuseMd), info, extras)
+                          : opts.kind === 'cursor'
+                            ? prepareCursorLaunch(remoteBriefing(buildCursorMd), info, extras)
+                            : await (async () => {
+                                mkdirSync(piOpts.sessionDir, { recursive: true })
+                                return prepareAgentLaunch(remoteBriefing(buildAgentsMd), info, piOpts)
+                              })()
+        cleanupFn = spec.cleanup
+        promptDelivered = spec.promptDelivered
+        const bin = assertAgentBinPath(opts.kind, spec.bin)
+        const env = opts.kind === 'devterm' ? spec.env : withBinDirOnPath(spec.env, bin)
+        const created = pty.create(
+          {
+            shell: bin,
+            args: spec.args,
+            cwd: spec.cwd,
+            env,
+            cols: opts.cols,
+            rows: opts.rows
+          },
+          reusePtyId
+        )
+        ptyId = created.id
+      }
 
       const historyId = historyPrep.session.id
       historyStore.appendEntry(historyId, {
         kind: 'system',
         role: 'system',
         text: historyPrep.resumedFromHistory
-          ? `Resumed ${opts.kind} agent in ${hostLabel}${
+          ? `Resumed ${opts.kind} agent (${executionMode === 'remote-native' ? 'remote host CLI' : 'local MCP bridge'}) in ${hostLabel}${
               (isLocal ? spawnCwd : cwds.get(opts.sessionId))
                 ? ` (${isLocal ? spawnCwd : cwds.get(opts.sessionId)})`
                 : ''
             }`
-          : `Started ${opts.kind} agent in ${hostLabel}${
+          : `Started ${opts.kind} agent (${executionMode === 'remote-native' ? 'remote host CLI' : 'local MCP bridge'}) in ${hostLabel}${
               (isLocal ? spawnCwd : cwds.get(opts.sessionId))
                 ? ` (${isLocal ? spawnCwd : cwds.get(opts.sessionId)})`
                 : ''
@@ -1152,10 +1221,124 @@ export function registerAgentIpc(
         outputRecorder.dispose()
       }
 
+      // Remote only: track SSH state so tool calls can return a clear
+      // reconnect message instead of "unknown session". Local agents have no
+      // transport to drop.
+      const sshDispose = isLocal
+        ? undefined
+        : ssh.addStatusListener(opts.sessionId, (status: SSHStatus) => {
+            const sess = sessions.get(opts.sessionId)
+            if (!sess) return
+            if (status.type === 'closed') {
+              sess.sshDown = true
+              sendBridgeStatus(opts.sessionId, {
+                ...(sess.lastBridgeStatus ?? {
+                  state: 'disconnected',
+                  mcpUrl: undefined,
+                  message: 'SSH disconnected',
+                  lastActivityAt: undefined,
+                  lastHeartbeatAt: undefined,
+                  activeStreams: 0
+                }),
+                state: 'disconnected',
+                message: 'SSH disconnected; reconnecting…'
+              })
+            } else if (status.type === 'reconnecting') {
+              sess.sshDown = true
+              sendBridgeStatus(opts.sessionId, {
+                ...(sess.lastBridgeStatus ?? {
+                  state: 'disconnected',
+                  mcpUrl: undefined,
+                  message: 'SSH reconnecting',
+                  lastActivityAt: undefined,
+                  lastHeartbeatAt: undefined,
+                  activeStreams: 0
+                }),
+                state: 'disconnected',
+                message: `SSH reconnecting (attempt ${status.attempt}/${status.maxAttempts})…`
+              })
+            } else if (status.type === 'reconnected') {
+              sess.sshDown = false
+              const fresh = ssh.getContext(opts.sessionId)
+              if (fresh) sess.lastContext = fresh
+              sendBridgeStatus(opts.sessionId, {
+                ...(sess.lastBridgeStatus ?? {
+                  state: 'connected',
+                  mcpUrl: undefined,
+                  message: 'SSH reconnected',
+                  lastActivityAt: Date.now(),
+                  lastHeartbeatAt: undefined,
+                  activeStreams: 0
+                }),
+                state: 'connected',
+                message: `SSH reconnected (attempt ${status.attempt})`
+              })
+              if (sess.agentExited && sess.lastOpts) {
+                sess.agentExited = false
+                const restartOpts = {
+                  ...sess.lastOpts,
+                  cwd: cwds.get(opts.sessionId) ?? sess.lastOpts.cwd
+                }
+                const stablePtyId = sess.ptyId
+                void enqueueLaunch(opts.sessionId, async () => {
+                  await closeOne(opts.sessionId)
+                  return launchAgent(restartOpts, stablePtyId)
+                }).catch((err) => {
+                  sendBridgeStatus(opts.sessionId, {
+                    state: 'error',
+                    mcpUrl: undefined,
+                    message: `Auto-restart after reconnect failed: ${(err as Error).message}`,
+                    lastActivityAt: Date.now(),
+                    lastHeartbeatAt: undefined,
+                    activeStreams: 0
+                  })
+                })
+              }
+            } else if (status.type === 'reconnect-failed') {
+              sendBridgeStatus(opts.sessionId, {
+                ...(sess.lastBridgeStatus ?? {
+                  state: 'error',
+                  mcpUrl: undefined,
+                  message: 'SSH reconnect failed',
+                  lastActivityAt: undefined,
+                  lastHeartbeatAt: undefined,
+                  activeStreams: 0
+                }),
+                state: 'error',
+                message: `SSH reconnect failed: ${status.reason}`
+              })
+            }
+          })
+
+      const ptyDispose = pty.addExitListener(ptyId, () => {
+        const sess = sessions.get(opts.sessionId)
+        if (!sess) return
+        sess.agentExited = true
+        outputRecorder.flush()
+        if (sess.historyId) historyStore.markInactive(sess.historyId)
+        // Don't tear down the bridge here yet: if SSH reconnects shortly, we
+        // want to restart the agent in place. closeOne will clean up the
+        // bridge + runtime files when the renderer explicitly closes the pane
+        // (or the window quits via closeAll).
+        sendBridgeStatus(opts.sessionId, {
+          ...(sess.lastBridgeStatus ?? {
+            state: 'stopped',
+            mcpUrl: undefined,
+            message: 'Agent exited',
+            lastActivityAt: undefined,
+            lastHeartbeatAt: undefined,
+            activeStreams: 0
+          }),
+          state: 'stopped',
+          message: 'Agent process exited'
+        })
+      })
+
       sessions.set(opts.sessionId, {
         bridge,
+        executionMode,
         ptyId,
-        cleanup: spec.cleanup,
+        cleanup: cleanupFn,
         sshDown: false,
         lastContext: context,
         sshDispose,
@@ -1167,36 +1350,41 @@ export function registerAgentIpc(
         agentExited: false,
         lastOpts: {
           ...opts,
+          executionMode,
           initialPrompt: undefined,
           freshSession: undefined,
           resumeHistoryId: historyId
         },
-        promptDelivered: spec.promptDelivered
+        promptDelivered,
+        lastBridgeStatus: initialBridgeStatus
       })
       return {
         ptyId,
-        mcpUrl: info.url,
-        promptDelivered: spec.promptDelivered,
+        mcpUrl,
+        executionMode,
+        promptDelivered,
         historyId,
         resumedFromHistory: historyPrep.resumedFromHistory,
         memoryHint: historyPrep.memoryHint
       }
     } catch (err) {
       historyDispose?.()
-      historyStore.markInactive(historyPrep.session.id)
+      if (historyPrep.isNewRecord) {
+        historyStore.discardIfEmpty(historyPrep.session.id)
+      } else {
+        historyStore.markInactive(historyPrep.session.id)
+      }
       // Partial failure cleanup: the bridge may be listening, the launch
-      // spec may have written a temp dir, the PTY may not have spawned.
-      // Tear down everything we actually created so retries don't pile up
-      // orphaned bridges + temp dirs.
+      // spec may have written runtime files, or the PTY may not have spawned.
       try {
-        await bridge.stop()
+        if (bridge) await bridge.stop()
       } catch {
         /* not started yet */
       }
       try {
-        spec?.cleanup()
+        cleanupFn()
       } catch {
-        /* dir not created */
+        /* already cleaned */
       }
       throw err
     }
@@ -1207,11 +1395,18 @@ export function registerAgentIpc(
     if (!s) return null
     const opts = s.lastOpts
     if (!opts) return null
+    const bridgeStatus = s.bridge?.getStatus() ??
+      s.lastBridgeStatus ?? {
+        state: 'connected' as const,
+        message: 'Running CLI directly on remote host',
+        activeStreams: 1
+      }
     return {
       ptyId: s.ptyId,
       kind: opts.kind,
       mode: opts.mode ?? 'full',
-      bridge: s.bridge.getStatus(),
+      executionMode: s.executionMode,
+      bridge: bridgeStatus,
       uiMode: uiModes.get(sessionId)
     }
   })

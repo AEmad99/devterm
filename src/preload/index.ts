@@ -192,6 +192,9 @@ const api: DevTermApi = {
     delete: (id, opts) => ipcRenderer.invoke(IPC.agentHistoryDelete, id, opts),
     recordPrompt: (sessionId, prompt) =>
       ipcRenderer.send(IPC.agentHistoryRecordPrompt, sessionId, prompt),
+    scanRemote: (sessionId) => ipcRenderer.invoke(IPC.agentHistoryScanRemote, sessionId),
+    fetchRemote: (historyId, sessionId) =>
+      ipcRenderer.invoke(IPC.agentHistoryFetchRemote, historyId, sessionId),
     onChanged: (cb) => subscribe(IPC.agentHistoryChanged, () => cb())
   },
   performance: {

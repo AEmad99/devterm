@@ -1,11 +1,24 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { AgentHistoryDetail, AgentHistoryEntry, AgentHistorySession } from '@shared/types'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  AgentExecutionMode,
+  AgentHistoryDetail,
+  AgentHistoryEntry,
+  AgentHistorySession
+} from '@shared/types'
+import { useSessions, type Session } from '../../store/sessions'
 import { agentKindGlyph, agentKindLabel } from '../../lib/agent-ui'
 import { formatRelativeTime, resumeHistorySession } from '../../lib/agent-history-ui'
 import { formatDuration, formatTime } from '../../lib/bridge-activity'
 import { toast } from '../../store/toasts'
 import Button from '../common/Button'
-import { IconAgent, IconEdit, IconLocal, IconRemote, IconRefresh, IconTrash } from '../common/Icons'
+import {
+  IconAgent,
+  IconEdit,
+  IconLocal,
+  IconRemote,
+  IconRefresh,
+  IconTrash
+} from '../common/Icons'
 
 type SurfaceFilter = 'all' | 'local' | 'remote'
 type EntryFilter = 'all' | 'messages' | 'tools' | 'notes'
@@ -31,14 +44,29 @@ function matchesEntryFilter(entry: AgentHistoryEntry, filter: EntryFilter): bool
   return entry.kind === 'summary' || entry.kind === 'output_excerpt' || entry.kind === 'system'
 }
 
+function findMatchingLiveRemote(
+  liveSessions: Session[],
+  entry?: AgentHistorySession
+): Session | undefined {
+  const remotes = liveSessions.filter((s) => s.kind === 'remote' && !s.closed && s.context)
+  if (remotes.length === 0) return undefined
+  if (!entry) return remotes[0]
+  return (
+    remotes.find((s) => entry.lastLiveSessionId && s.id === entry.lastLiveSessionId) ??
+    remotes.find((s) => entry.connectionId && s.connectionId === entry.connectionId) ??
+    remotes.find(
+      (s) =>
+        s.context?.hostname === entry.hostLabel ||
+        s.title === entry.hostLabel ||
+        entry.hostLabel.endsWith(`@${s.context?.hostname ?? ''}`)
+    ) ??
+    remotes[0]
+  )
+}
+
 /**
- * Left side-rail panel listing saved AI agent sessions across all 10 agents.
- * Supports:
- *   - searching and filtering by surface (All / Local / Remote),
- *   - opening any session to inspect its merged transcript + MCP tool calls,
- *   - inspecting the exact continuity brief injected into the agent on resume,
- *   - resuming directly in a local or remote terminal pane,
- *   - renaming and deleting saved sessions.
+ * Left side-rail panel listing saved AI agent sessions across DevTerm, local
+ * external CLI homes (~/.claude, ~/.codex, ~/.pi), and connected remote hosts.
  */
 export default function AgentHistoryPanel({
   selectedId,
@@ -47,18 +75,33 @@ export default function AgentHistoryPanel({
   selectedId: string | null
   onSelectId: (id: string | null) => void
 }) {
+  const liveSessions = useSessions((s) => s.sessions)
+  const activeSessionId = useSessions((s) => s.activeId)
+
   const [sessions, setSessions] = useState<AgentHistorySession[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [scanningRemote, setScanningRemote] = useState(false)
   const [query, setQuery] = useState('')
   const [surface, setSurface] = useState<SurfaceFilter>('all')
   const [detail, setDetail] = useState<AgentHistoryDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
+  const [hydratingRemote, setHydratingRemote] = useState(false)
   const [entryFilter, setEntryFilter] = useState<EntryFilter>('all')
   const [showBrief, setShowBrief] = useState(false)
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [deleteNative, setDeleteNative] = useState(false)
   const [resumingId, setResumingId] = useState<string | null>(null)
+  const autoScannedRef = useRef<Set<string>>(new Set())
+
+  const activeRemote = useMemo(() => {
+    const active = liveSessions.find(
+      (s) => s.id === activeSessionId && s.kind === 'remote' && !s.closed && s.context
+    )
+    if (active) return active
+    return liveSessions.find((s) => s.kind === 'remote' && !s.closed && s.context)
+  }, [liveSessions, activeSessionId])
 
   const refreshList = useCallback(async () => {
     try {
@@ -67,39 +110,103 @@ export default function AgentHistoryPanel({
         sessionKind: surface === 'all' ? undefined : surface
       })
       setSessions(list)
-    } catch {
-      /* ignore transient IPC error */
+      setLoadError(null)
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err))
     } finally {
       setLoading(false)
     }
   }, [query, surface])
 
-  const refreshDetail = useCallback(async (id: string) => {
-    setDetailLoading(true)
-    try {
-      const next = await window.devterm.agentHistory.get(id)
-      setDetail(next)
-    } finally {
-      setDetailLoading(false)
-    }
-  }, [])
+  const scanRemoteHost = useCallback(
+    async (sshSessionId: string, silent = false) => {
+      setScanningRemote(true)
+      try {
+        const res = await window.devterm.agentHistory.scanRemote(sshSessionId)
+        if (res.error) {
+          if (!silent) toast(`Remote scan: ${res.error}`, 'err')
+        } else if (!silent) {
+          toast(
+            res.sessions.length > 0
+              ? `Found ${res.sessions.length} session${res.sessions.length === 1 ? '' : 's'} on remote host`
+              : 'No external CLI sessions found on remote host',
+            'info'
+          )
+        }
+        await refreshList()
+      } catch (err) {
+        if (!silent) {
+          toast(`Remote scan failed: ${(err as Error).message}`, 'err')
+        }
+      } finally {
+        setScanningRemote(false)
+      }
+    },
+    [refreshList]
+  )
+
+  const refreshDetail = useCallback(
+    async (id: string, autoHydrate = true) => {
+      setDetailLoading(true)
+      try {
+        let next = await window.devterm.agentHistory.get(id)
+        if (
+          autoHydrate &&
+          next &&
+          next.session.origin === 'remote-host' &&
+          next.session.remoteTranscriptPath &&
+          next.entries.length === 0
+        ) {
+          const matchRemote = findMatchingLiveRemote(
+            useSessions.getState().sessions,
+            next.session
+          )
+          if (matchRemote) {
+            setHydratingRemote(true)
+            try {
+              const hydrated = await window.devterm.agentHistory.fetchRemote(id, matchRemote.id)
+              if (hydrated) next = hydrated
+            } catch {
+              /* keep summary metadata even if remote fetch fails */
+            } finally {
+              setHydratingRemote(false)
+            }
+          }
+        }
+        setDetail(next)
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setDetailLoading(false)
+      }
+    },
+    []
+  )
 
   useEffect(() => {
     void refreshList()
   }, [refreshList])
+
+  // Auto-scan the connected remote SSH host once per connection when the panel opens.
+  useEffect(() => {
+    if (!activeRemote) return
+    if (autoScannedRef.current.has(activeRemote.id)) return
+    autoScannedRef.current.add(activeRemote.id)
+    void scanRemoteHost(activeRemote.id, true)
+  }, [activeRemote, scanRemoteHost])
 
   useEffect(() => {
     if (!selectedId) {
       setDetail(null)
       return
     }
-    void refreshDetail(selectedId)
+    void refreshDetail(selectedId, true)
   }, [selectedId, refreshDetail])
 
   useEffect(() => {
     return window.devterm.agentHistory.onChanged(() => {
       void refreshList()
-      if (selectedId) void refreshDetail(selectedId)
+      if (selectedId) void refreshDetail(selectedId, false)
     })
   }, [refreshList, refreshDetail, selectedId])
 
@@ -108,11 +215,18 @@ export default function AgentHistoryPanel({
     return detail.entries.filter((e) => matchesEntryFilter(e, entryFilter))
   }, [detail, entryFilter])
 
-  const handleResume = async (entry: AgentHistorySession) => {
+  const handleResume = async (entry: AgentHistorySession, executionMode?: AgentExecutionMode) => {
     setResumingId(entry.id)
     try {
-      const ok = await resumeHistorySession(entry)
-      if (ok) toast(`Resuming "${entry.title}"`, 'ok')
+      const ok = await resumeHistorySession(entry, executionMode ? { executionMode } : undefined)
+      if (ok) {
+        toast(
+          executionMode === 'remote-native'
+            ? `Resuming "${entry.title}" on remote host`
+            : `Resuming "${entry.title}"`,
+          'ok'
+        )
+      }
     } catch (err) {
       toast(`Failed to resume: ${(err as Error).message}`, 'err')
     } finally {
@@ -129,7 +243,7 @@ export default function AgentHistoryPanel({
     if (updated) {
       toast('Session renamed', 'ok')
       void refreshList()
-      if (selectedId === updated.id) void refreshDetail(updated.id)
+      if (selectedId === updated.id) void refreshDetail(updated.id, false)
     }
   }
 
@@ -144,10 +258,35 @@ export default function AgentHistoryPanel({
     }
   }
 
+  if (selectedId && !detail) {
+    return (
+      <div className="manager agent-history-panel">
+        <div className="ah-detail-head">
+          <button
+            type="button"
+            className="ghost small ah-back-btn"
+            onClick={() => onSelectId(null)}
+          >
+            ← Sessions
+          </button>
+        </div>
+        <div className="ah-empty">
+          {detailLoading ? 'Loading session details…' : 'Saved session not found.'}
+        </div>
+      </div>
+    )
+  }
+
   if (selectedId && detail) {
     const s = detail.session
     const isEditingThis = editing?.id === s.id
     const isDeletingThis = confirmDeleteId === s.id
+    const isRemoteHostOrigin = s.origin === 'remote-host'
+    const canResumeOnHost = isRemoteHostOrigin && s.kind !== 'devterm'
+    const matchingRemote = isRemoteHostOrigin
+      ? findMatchingLiveRemote(liveSessions, s)
+      : undefined
+
     return (
       <div className="manager agent-history-panel">
         <div className="ah-detail-head">
@@ -163,6 +302,17 @@ export default function AgentHistoryPanel({
             ← Sessions
           </button>
           <span className="spacer" />
+          {canResumeOnHost && (
+            <Button
+              variant="ghost"
+              size="sm"
+              busy={resumingId === s.id}
+              title="Run this CLI natively on the remote host to continue its original transcript"
+              onClick={() => void handleResume(s, 'remote-native')}
+            >
+              On host
+            </Button>
+          )}
           <Button
             variant="primary"
             size="sm"
@@ -224,6 +374,8 @@ export default function AgentHistoryPanel({
               </span>
               <span className="ah-title-text">{s.title}</span>
               {s.active && <span className="ah-badge is-live">Live</span>}
+              {s.origin === 'remote-host' && <span className="ah-badge is-origin">on host</span>}
+              {s.origin === 'local-native' && <span className="ah-badge is-origin">local cli</span>}
             </div>
           )}
 
@@ -238,13 +390,29 @@ export default function AgentHistoryPanel({
           </div>
 
           <div className="ah-memory-line">
-            <span className={`ah-memory-pill${s.hasNativeTranscript || detail.continuityBrief ? ' is-ok' : ''}`}>
-              {s.hasNativeTranscript
-                ? 'Native transcript + brief'
-                : detail.continuityBrief
-                  ? 'Continuity brief ready'
-                  : 'Recording active'}
+            <span
+              className={`ah-memory-pill${s.hasNativeTranscript || detail.continuityBrief ? ' is-ok' : ''}`}
+            >
+              {hydratingRemote
+                ? 'Fetching remote transcript…'
+                : s.origin === 'remote-host' && detail.entries.length === 0
+                  ? 'Remote host transcript (unfetched)'
+                  : s.hasNativeTranscript
+                    ? 'Native transcript + brief'
+                    : detail.continuityBrief
+                      ? 'Continuity brief ready'
+                      : 'Recording active'}
             </span>
+            {isRemoteHostOrigin && matchingRemote && (
+              <button
+                type="button"
+                className="ghost small"
+                disabled={hydratingRemote}
+                onClick={() => void refreshDetail(s.id, true)}
+              >
+                {detail.entries.length > 0 ? 'Refresh from host' : 'Fetch transcript'}
+              </button>
+            )}
             {detail.continuityBrief && (
               <button
                 type="button"
@@ -263,7 +431,7 @@ export default function AgentHistoryPanel({
           {isDeletingThis && (
             <div className="ah-delete-bar">
               <span>Delete this saved session?</span>
-              {s.hasNativeTranscript && (
+              {s.hasNativeTranscript && s.origin !== 'remote-host' && (
                 <label className="ah-delete-opt">
                   <input
                     type="checkbox"
@@ -301,8 +469,10 @@ export default function AgentHistoryPanel({
         </div>
 
         <div className="ah-transcript">
-          {detailLoading && detail.entries.length === 0 ? (
-            <div className="ah-empty">Loading transcript…</div>
+          {(detailLoading || hydratingRemote) && detail.entries.length === 0 ? (
+            <div className="ah-empty">
+              {hydratingRemote ? 'Fetching transcript from remote host…' : 'Loading transcript…'}
+            </div>
           ) : visibleEntries.length === 0 ? (
             <div className="ah-empty">
               No {entryFilter === 'all' ? 'saved' : entryFilter} entries yet.
@@ -337,17 +507,31 @@ export default function AgentHistoryPanel({
     <div className="manager agent-history-panel">
       <div className="manager-head">
         <h2>Agent History</h2>
-        <span className="spacer" />
-        <button
-          type="button"
-          className="icon-btn"
-          title="Refresh sessions"
-          aria-label="Refresh sessions"
-          onClick={() => void refreshList()}
-        >
-          <IconRefresh size={14} />
-        </button>
+        <div className="ah-head-actions">
+          {activeRemote && (
+            <Button
+              variant="ghost"
+              size="sm"
+              busy={scanningRemote}
+              title={`Discover existing CLI sessions on ${activeRemote.context?.hostname || activeRemote.title}`}
+              onClick={() => void scanRemoteHost(activeRemote.id, false)}
+            >
+              Scan remote
+            </Button>
+          )}
+          <button
+            type="button"
+            className="icon-btn"
+            title="Refresh sessions"
+            aria-label="Refresh sessions"
+            onClick={() => void refreshList()}
+          >
+            <IconRefresh size={14} />
+          </button>
+        </div>
       </div>
+
+      {loadError && <div className="ah-error-banner">Could not load history: {loadError}</div>}
 
       <input
         className="manager-filter"
@@ -379,8 +563,8 @@ export default function AgentHistoryPanel({
             <IconAgent size={20} />
             <div>No saved agent sessions yet.</div>
             <div className="ah-empty-hint">
-              Start an agent in any terminal pane and DevTerm will record prompts, tool activity,
-              and continuity notes here so you can verify memory and resume later.
+              Start an agent in any terminal pane (or click Scan remote while connected via SSH) to
+              browse, inspect, and resume sessions here.
             </div>
           </div>
         ) : (
@@ -403,6 +587,12 @@ export default function AgentHistoryPanel({
                     </span>
                     <span className="ah-title-text">{s.title}</span>
                     {s.active && <span className="ah-badge is-live">Live</span>}
+                    {s.origin === 'remote-host' && (
+                      <span className="ah-badge is-origin">on host</span>
+                    )}
+                    {s.origin === 'local-native' && (
+                      <span className="ah-badge is-origin">local cli</span>
+                    )}
                   </div>
                   <div className="ah-session-meta">
                     <span>{s.sessionKind === 'local' ? 'local' : s.hostLabel}</span>
@@ -413,7 +603,7 @@ export default function AgentHistoryPanel({
                     {s.hasNativeTranscript && (
                       <>
                         <span>·</span>
-                        <span className="ah-mem-tag" title="Native Pi/DevTerm transcript saved">
+                        <span className="ah-mem-tag" title="Native CLI transcript available">
                           transcript
                         </span>
                       </>
@@ -421,10 +611,7 @@ export default function AgentHistoryPanel({
                   </div>
                   {s.preview && <div className="ah-session-preview">{s.preview}</div>}
                 </div>
-                <div
-                  className="ah-session-actions"
-                  onClick={(e) => e.stopPropagation()}
-                >
+                <div className="ah-session-actions" onClick={(e) => e.stopPropagation()}>
                   <Button
                     variant="ghost"
                     size="sm"

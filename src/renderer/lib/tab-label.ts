@@ -222,6 +222,7 @@ function deriveContext(s: TabLabelInput): string | undefined {
   if (
     s.agentBridgeState &&
     s.agentBridgeState !== 'connected' &&
+    s.agentBridgeState !== 'listening' &&
     s.agentBridgeState !== 'stopped'
   ) {
     return bridgeStateLabel(s.agentBridgeState)

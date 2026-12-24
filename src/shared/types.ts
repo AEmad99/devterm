@@ -383,6 +383,15 @@ export interface AgentTrustedSkill {
   enabled: boolean
 }
 
+/**
+ * How a remote session's agent runs:
+ * - `local-bridge` (default): CLI runs locally in a persistent per-host
+ *   workspace and reaches the remote host via DevTerm's MCP bridge.
+ * - `remote-native`: CLI runs directly on the remote SSH host over a dedicated
+ *   interactive SSH shell channel, accessing sessions already on that host.
+ */
+export type AgentExecutionMode = 'local-bridge' | 'remote-native'
+
 export interface AgentPreferences {
   /** Optional provider id. Empty lets the runtime choose its configured default. */
   provider: string
@@ -401,6 +410,8 @@ export interface AgentPreferences {
   agentHandoff: boolean
   /** Hash-pinned, instruction-only skills. Executable third-party extensions stay disabled. */
   trustedSkills: AgentTrustedSkill[]
+  /** Default execution mode for remote SSH agents (`local-bridge` or `remote-native`). */
+  remoteExecutionMode?: AgentExecutionMode
 }
 
 /** Reasoning effort requested for a delegated agent launch. */
@@ -420,6 +431,10 @@ export interface AgentLaunchRequest {
   resumeHistoryId?: string
   /** Start a fresh agent conversation (skipping previous session memory). */
   freshSession?: boolean
+  /** Override remote execution mode for this launch. */
+  executionMode?: AgentExecutionMode
+  /** Explicit native CLI session id to resume when supported. */
+  resumeNativeSessionId?: string
 }
 
 export interface AgentModelInfo {
@@ -511,6 +526,10 @@ export interface AgentOpenOpts {
   resumeHistoryId?: string
   /** Start a brand-new conversation, ignoring prior session memory for this host/folder. */
   freshSession?: boolean
+  /** Remote execution mode (`local-bridge` default, or `remote-native` over SSH). */
+  executionMode?: AgentExecutionMode
+  /** Explicit native CLI session id to resume when launching. */
+  resumeNativeSessionId?: string
 }
 
 export interface SSHOpenShellOptions {
@@ -611,6 +630,8 @@ export interface AgentOpenResult {
   resumedFromHistory?: boolean
   /** Short human-readable note showing what memory was loaded (or why fresh). */
   memoryHint?: string
+  /** Active execution mode (`local-bridge` or `remote-native`). */
+  executionMode?: AgentExecutionMode
 }
 
 export type AgentHistoryEntryKind =
@@ -634,6 +655,8 @@ export interface AgentHistoryEntry {
   source?: 'devterm' | 'native'
 }
 
+export type AgentHistoryOrigin = 'devterm' | 'local-native' | 'remote-host'
+
 export interface AgentHistorySession {
   id: string
   title: string
@@ -643,6 +666,10 @@ export interface AgentHistorySession {
   memoryKey: string
   nativeSessionId?: string
   nativeTranscriptPath?: string
+  /** For sessions discovered directly on a remote SSH host. */
+  remoteTranscriptPath?: string
+  /** Where this session record originated. */
+  origin?: AgentHistoryOrigin
   connectionId?: string
   hostLabel: string
   cwd?: string
@@ -663,6 +690,12 @@ export interface AgentHistoryDetail {
   continuityBrief: string
 }
 
+export interface AgentHistoryRemoteScanResult {
+  discovered: number
+  sessions: AgentHistorySession[]
+  error?: string
+}
+
 export interface AgentHistoryFilter {
   query?: string
   kind?: AgentKind
@@ -679,6 +712,7 @@ export interface AgentSessionStatus {
   bridge: AgentBridgeStatus
   /** UI placement last reported by the renderer. */
   uiMode?: AgentUiMode
+  executionMode?: AgentExecutionMode
 }
 
 /** Main -> renderer request to open a sibling local agent tab. */
@@ -928,6 +962,8 @@ export const IPC = {
   agentHistoryRename: 'agent-history:rename',
   agentHistoryDelete: 'agent-history:delete',
   agentHistoryRecordPrompt: 'agent-history:record-prompt',
+  agentHistoryScanRemote: 'agent-history:scan-remote',
+  agentHistoryFetchRemote: 'agent-history:fetch-remote',
   agentHistoryChanged: 'agent-history:changed',
 
   // Local-only process telemetry (no analytics or network reporting).
@@ -1288,6 +1324,8 @@ export interface DevTermApi {
     rename(id: string, title: string): Promise<AgentHistorySession | null>
     delete(id: string, opts?: { deleteNative?: boolean }): Promise<boolean>
     recordPrompt(sessionId: string, prompt: string): void
+    scanRemote(sessionId: string): Promise<AgentHistoryRemoteScanResult>
+    fetchRemote(historyId: string, sessionId: string): Promise<AgentHistoryDetail | null>
     onChanged(cb: () => void): () => void
   }
   performance: {

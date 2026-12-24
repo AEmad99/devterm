@@ -11,6 +11,7 @@ import {
   windowsCandidates
 } from './resolve-cli'
 import { buildOpencodeMd } from './context'
+import { createRuntimeFile } from './workspace-dirs'
 
 /**
  * Resolve the interactive `opencode` binary. Never invoked with -p / SDK mode.
@@ -57,31 +58,16 @@ export async function resolveOpencodeBin(): Promise<string> {
 export const OPENCODE_PROMPT_ARG_LIMIT = 12000
 
 /**
- * Prepare a per-session working directory containing an `opencode.json` that
+ * Prepare a persistent per-host working directory (or fallback overlay) with
+ * `AGENTS.md` and a transient `opencode.json` (via `OPENCODE_CONFIG`) that
  * wires the in-process MCP bridge as a remote server, and return the spawn
- * spec for interactive `opencode` scoped to the bridge tools.
- *
- * The TUI stays interactive: `opencode [project] --prompt "..."` opens the
- * TUI with the prompt pre-filled (only `opencode run` is non-interactive), so
- * the handoff task travels as a CLI argument — never `--prompt`-less PTY
- * typing. `--model` takes `provider/model`.
- *
- * OpenCode ships these built-in tools (https://opencode.ai/docs/tools/) — turning every one off means
- * every host action has to go through `devterm_*` on this SSH session.
- * autoupdate (the bridge is short-lived — an update prompt mid-session is
- * noise) and share/upload defaults; the control server defaults keep it on
- * localhost with an OS-assigned port.
+ * spec for interactive `opencode`.
  */
 export async function prepareOpencodeLaunch(
   hostContextMd: string,
   bridge: BridgeInfo,
   extras?: AgentLaunchExtras
 ): Promise<AgentLaunchSpec> {
-  const overlay = mkdtempSync(join(tmpdir(), 'devterm-opencode-'))
-  if (!extras?.nativeLocal) {
-    writeFileSync(join(overlay, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
-  }
-
   const native = extras?.nativeLocal === true
   const opencodeConfig: Record<string, unknown> = {
     $schema: 'https://opencode.ai/config.json',
@@ -96,21 +82,11 @@ export async function prepareOpencodeLaunch(
         }
       }
     },
-    // The bridge is a short-lived localhost HTTP endpoint. autoupdate
-    // would interrupt the session with a download prompt; sharing would try
-    // to upload session JSON to opencode.ai and break the air-gapped rule;
-    // snapshot is local-only but adds startup indexing cost we don't need.
     autoupdate: false,
     share: 'disabled',
     snapshot: false
-    // We intentionally omit the `server` block: the defaults already bind the
-    // opencode control server to 127.0.0.1 with an OS-assigned port, and the
-    // opencode config schema rejects an explicit port of 0.
   }
   if (!native) {
-    // Remote: scope the agent to MCP tools only. OpenCode ships these built-in
-    // tools (https://opencode.ai/docs/tools/) — turning every one off means
-    // every host action has to go through `devterm_*` on this SSH session.
     opencodeConfig.tools = {
       bash: false,
       read: false,
@@ -126,53 +102,92 @@ export async function prepareOpencodeLaunch(
       todowrite: false,
       question: false
     }
-  } else if (extras?.appendSystemPrompt) {
-    // `instructions` is a string ARRAY in opencode's schema — a bare string
-    // fails config validation ("Expected array | undefined") and the TUI
-    // exits immediately. One entry = one appended system-prompt document.
-    opencodeConfig.instructions = [extras.appendSystemPrompt]
   }
-  writeFileSync(join(overlay, 'opencode.json'), JSON.stringify(opencodeConfig, null, 2), {
-    mode: 0o600
-  })
 
-  const project = extras?.spawnCwd || overlay
-  // `opencode [project]` is the default command — when no subcommand is
-  // given, opencode starts the TUI against the project at `[project]` (or
-  // cwd). MCP config is always the overlay file via OPENCODE_CONFIG.
-  // `--prompt` pre-fills the TUI input (it does NOT switch to non-interactive
-  // `run` mode); `-m` selects `provider/model` for this session only.
+  let project: string
+  let configPath: string
+  const cleanups: Array<() => void> = []
+
+  if (extras?.dataRoot) {
+    project =
+      extras.spawnCwd || extras.workspaceDir || mkdtempSync(join(tmpdir(), 'devterm-opencode-'))
+    if (!extras.spawnCwd && !extras.workspaceDir) {
+      const tmpDir = project
+      cleanups.push(() => {
+        try {
+          rmSync(tmpDir, { recursive: true, force: true })
+        } catch {
+          /* ignore */
+        }
+      })
+    }
+    if (!native) {
+      writeFileSync(join(project, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
+    } else if (extras.appendSystemPrompt) {
+      // OpenCode's `instructions` array expects file paths / globs / URLs, not
+      // raw multi-line Markdown text. Write a transient .md file and pass its path.
+      const inst = createRuntimeFile(
+        extras.dataRoot,
+        'opencode-instructions',
+        '.md',
+        extras.appendSystemPrompt
+      )
+      opencodeConfig.instructions = [inst.path]
+      cleanups.push(inst.cleanup)
+    }
+    const cfg = createRuntimeFile(
+      extras.dataRoot,
+      'opencode-config',
+      '.json',
+      JSON.stringify(opencodeConfig, null, 2)
+    )
+    configPath = cfg.path
+    cleanups.push(cfg.cleanup)
+  } else {
+    const overlay = mkdtempSync(join(tmpdir(), 'devterm-opencode-'))
+    if (!native) {
+      writeFileSync(join(overlay, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
+    } else if (extras?.appendSystemPrompt) {
+      const instPath = join(overlay, 'devterm-local-instructions.md')
+      writeFileSync(instPath, extras.appendSystemPrompt, { mode: 0o600 })
+      opencodeConfig.instructions = [instPath]
+    }
+    configPath = join(overlay, 'opencode.json')
+    writeFileSync(configPath, JSON.stringify(opencodeConfig, null, 2), { mode: 0o600 })
+    project = extras?.spawnCwd || overlay
+    cleanups.push(() => {
+      try {
+        rmSync(overlay, { recursive: true, force: true })
+      } catch {
+        /* ignore */
+      }
+    })
+  }
+
   const args = [project]
   const model = extras?.model?.trim()
   if (model) args.push('--model', model)
   const prompt = extras?.initialPrompt?.replace(/\s+$/u, '')
   let promptDelivered = false
-  // Resume the last session for this project so an agent restart or a provider
-  // auth/config refresh does not silently start a blank conversation. Skip when
-  // a first message is present: that is a delegated fresh task, not a resume.
-  if (extras?.resumeSessions && !prompt) args.push('--continue')
+  // Resume the last session for this project (now stable across remote reconnects
+  // too!) unless a fresh session or delegated prompt is requested.
+  if (extras?.resumeSessions && !extras?.freshSession && !prompt) args.push('--continue')
   if (prompt) {
     if (prompt.length <= OPENCODE_PROMPT_ARG_LIMIT) {
       args.push('--prompt', prompt)
       promptDelivered = true
     }
-    // Oversized prompts stay out of argv (CreateProcess command-line cap) and
-    // are typed into the TUI by the renderer's PTY injection fallback.
   }
   return {
     bin: await resolveOpencodeBin(),
     args,
     cwd: project,
     env: {
-      OPENCODE_CONFIG: join(overlay, 'opencode.json')
+      OPENCODE_CONFIG: configPath
     },
     promptDelivered,
     cleanup: () => {
-      try {
-        rmSync(overlay, { recursive: true, force: true })
-      } catch {
-        /* ignore */
-      }
+      for (const fn of cleanups) fn()
     }
   }
 }

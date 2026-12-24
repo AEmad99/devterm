@@ -1,4 +1,13 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'fs'
 import { homedir, tmpdir } from 'os'
 import { join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
@@ -12,6 +21,26 @@ import {
   windowsCandidates
 } from './resolve-cli'
 import { buildCodexMd } from './context'
+import { resolveAgentHomeDir } from './workspace-dirs'
+
+/** Escape a path for a TOML double-quoted table key (`[projects."..."]`). */
+function tomlKeyString(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+}
+
+function copyIfNewer(src: string, dest: string): void {
+  if (!existsSync(src)) return
+  try {
+    if (existsSync(dest)) {
+      const s = statSync(src)
+      const d = statSync(dest)
+      if (d.mtimeMs >= s.mtimeMs && d.size === s.size) return
+    }
+    copyFileSync(src, dest)
+  } catch {
+    /* user can still authenticate inside the pane */
+  }
+}
 
 /** Map DevTerm's user-facing effort names to Codex's reasoning values. */
 export function codexReasoningEffort(value: unknown): string | undefined {
@@ -58,39 +87,47 @@ export function resolveCodexBin(): string {
 }
 
 /**
- * Prepare a per-session working directory containing an `AGENTS.md` briefing and
- * an isolated `CODEX_HOME` with a `config.toml` that wires the in-process MCP
- * bridge as a streamable HTTP server. Returns the spawn spec for interactive
- * `codex` — NEVER `codex exec` / non-interactive mode.
- *
- * Codex discovers MCP servers from `config.toml` under `CODEX_HOME`. DevTerm
- * points `CODEX_HOME` at a throwaway directory (copying `auth.json` from the
- * operator's real install when present) so the session does not inherit the
- * user's global MCP servers or shell-tool settings. Built-in shell access stays
- * off via `features.shell_tool = false`; host work goes through `mcp__devterm__*`.
- * Approval prompts stay in Codex — DevTerm does not write `approval_policy`.
+ * Prepare a persistent per-host workspace with `AGENTS.md` and a persistent
+ * `CODEX_HOME` (under `dataRoot/agent-homes/codex` when available, else temp)
+ * with a `config.toml` that wires the in-process MCP bridge and pre-trusts the
+ * workspace `cwd` so Codex connects immediately without folder-trust hangs.
  */
 export function prepareCodexLaunch(
   hostContextMd: string,
   bridge: BridgeInfo,
   extras?: AgentLaunchExtras
 ): AgentLaunchSpec {
-  const overlay = mkdtempSync(join(tmpdir(), 'devterm-codex-'))
-  const codexHome = join(overlay, 'codex-home')
-  mkdirSync(codexHome, { recursive: true })
+  const native = extras?.nativeLocal === true
+  const persistent = Boolean(extras?.dataRoot)
 
-  if (!extras?.nativeLocal) {
-    writeFileSync(join(overlay, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
+  let overlay: string | undefined
+  let codexHome: string
+  let cwd: string
+
+  if (persistent && extras?.dataRoot) {
+    codexHome = resolveAgentHomeDir(extras.dataRoot, 'codex')
+    cwd = extras.spawnCwd || extras.workspaceDir || mkdtempSync(join(tmpdir(), 'devterm-codex-'))
+    if (!extras.spawnCwd && !extras.workspaceDir) overlay = cwd
+  } else {
+    overlay = mkdtempSync(join(tmpdir(), 'devterm-codex-'))
+    codexHome = join(overlay, 'codex-home')
+    mkdirSync(codexHome, { recursive: true })
+    cwd = extras?.spawnCwd || overlay
+  }
+
+  if (!native) {
+    writeFileSync(join(cwd, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
   }
 
   const userCodexHome = process.env.CODEX_HOME?.trim() || join(homedir(), '.codex')
-  const userAuth = join(userCodexHome, 'auth.json')
-  if (existsSync(userAuth)) {
-    copyFileSync(userAuth, join(codexHome, 'auth.json'))
+  for (const authFile of ['auth.json', 'credentials.json']) {
+    copyIfNewer(join(userCodexHome, authFile), join(codexHome, authFile))
   }
 
-  const native = extras?.nativeLocal === true
   const sandbox = native ? 'workspace-write' : 'read-only'
+  const trustedProjectBlock = cwd
+    ? `\n[projects."${tomlKeyString(cwd)}"]\ntrust_level = "trusted"\n`
+    : ''
   const codexConfig = `# DevTerm per-session isolated Codex config
 sandbox_mode = "${sandbox}"
 web_search = "disabled"
@@ -100,7 +137,7 @@ persistence = "${extras?.resumeSessions ? 'save-all' : 'none'}"
 
 [features]
 shell_tool = ${native ? 'true' : 'false'}
-
+${trustedProjectBlock}
 [mcp_servers.devterm]
 enabled = true
 required = true
@@ -109,7 +146,8 @@ url = "${bridge.url}"
 [mcp_servers.devterm.http_headers]
 Authorization = "Bearer ${bridge.token}"
 `
-  writeFileSync(join(codexHome, 'config.toml'), codexConfig, { mode: 0o600 })
+  const configPath = join(codexHome, 'config.toml')
+  writeFileSync(configPath, codexConfig, { mode: 0o600 })
 
   // Remote: read-only sandbox so host work goes through MCP. Local native:
   // workspace-write + shell in the operator's folder. Do not pass
@@ -120,12 +158,17 @@ Authorization = "Bearer ${bridge.token}"
   const effort = codexReasoningEffort(extras?.effort)
   if (effort) args.push('-c', `model_reasoning_effort=${effort}`)
   const prompt = extras?.initialPrompt?.replace(/\s+$/u, '')
-  if (prompt) args.push(prompt)
+  const resumeId = !extras?.freshSession ? extras?.resumeNativeSessionId?.trim() : undefined
+  if (resumeId && !prompt) {
+    args.push('resume', resumeId)
+  } else if (prompt) {
+    args.push(prompt)
+  }
 
   return {
     bin: resolveCodexBin(),
     args,
-    cwd: extras?.spawnCwd || overlay,
+    cwd,
     env: {
       CODEX_HOME: codexHome
     },
@@ -133,10 +176,30 @@ Authorization = "Bearer ${bridge.token}"
     // (only `exec` would be headless).
     promptDelivered: Boolean(prompt),
     cleanup: () => {
-      try {
-        rmSync(overlay, { recursive: true, force: true })
-      } catch {
-        /* ignore */
+      if (persistent) {
+        // Scrub only the ephemeral bearer token if config.toml still points at
+        // this session's bridge URL; never delete saved sessions/history.
+        try {
+          if (existsSync(configPath)) {
+            const current = readFileSync(configPath, 'utf8')
+            if (current.includes(bridge.url)) {
+              const scrubbed = current.replace(
+                /Authorization\s*=\s*"Bearer [^"]*"/g,
+                'Authorization = ""'
+              )
+              writeFileSync(configPath, scrubbed, { mode: 0o600 })
+            }
+          }
+        } catch {
+          /* best-effort scrub */
+        }
+      }
+      if (overlay) {
+        try {
+          rmSync(overlay, { recursive: true, force: true })
+        } catch {
+          /* ignore */
+        }
       }
     }
   }

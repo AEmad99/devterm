@@ -11,6 +11,7 @@ import {
   windowsCandidates
 } from './resolve-cli'
 import { buildClaudeMd } from './context'
+import { createRuntimeFile, hasClaudeSessionForCwd } from './workspace-dirs'
 
 /**
  * Resolve the interactive `claude` binary. Never invoked with -p / SDK mode.
@@ -45,25 +46,16 @@ export async function resolveClaudeBin(): Promise<string> {
 }
 
 /**
- * Prepare a working directory with a per-session CLAUDE.md and an --mcp-config
- * pointing at the localhost bridge (URL + bearer token), and return the spawn
- * spec for interactive `claude` scoped to the bridge tools. NEVER `-p`.
- *
- * Unlike the pi launch, the bridge is wired through Claude's native
- * `--mcp-config` (HTTP transport + bearer header) rather than a loaded
- * extension, so no bridge env vars are needed — `env` is empty but kept so the
- * spec matches {@link AgentLaunchSpec}.
+ * Prepare a persistent per-host working directory (or fallback overlay) with
+ * CLAUDE.md and a transient `--mcp-config` pointing at the localhost bridge
+ * (URL + bearer token), and return the spawn spec for interactive `claude`
+ * scoped to the bridge tools. NEVER `-p`.
  */
 export async function prepareClaudeLaunch(
   claudeMd: string,
   bridge: BridgeInfo,
   extras?: AgentLaunchExtras
 ): Promise<AgentLaunchSpec> {
-  const overlay = mkdtempSync(join(tmpdir(), 'devterm-claude-'))
-  if (!extras?.nativeLocal) {
-    writeFileSync(join(overlay, 'CLAUDE.md'), claudeMd, { mode: 0o600 })
-  }
-
   const mcpConfig = {
     mcpServers: {
       devterm: {
@@ -73,8 +65,46 @@ export async function prepareClaudeLaunch(
       }
     }
   }
-  const mcpPath = join(overlay, 'mcp-config.json')
-  writeFileSync(mcpPath, JSON.stringify(mcpConfig, null, 2), { mode: 0o600 })
+  const mcpJson = JSON.stringify(mcpConfig, null, 2)
+
+  let cwd: string
+  let mcpPath: string
+  let cleanup: () => void
+
+  if (extras?.dataRoot) {
+    const rt = createRuntimeFile(extras.dataRoot, 'claude-mcp', '.json', mcpJson)
+    mcpPath = rt.path
+    cwd = extras.spawnCwd || extras.workspaceDir || mkdtempSync(join(tmpdir(), 'devterm-claude-'))
+    const createdFallbackTmp = !extras.spawnCwd && !extras.workspaceDir
+    if (!extras.nativeLocal) {
+      writeFileSync(join(cwd, 'CLAUDE.md'), claudeMd, { mode: 0o600 })
+    }
+    cleanup = () => {
+      rt.cleanup()
+      if (createdFallbackTmp) {
+        try {
+          rmSync(cwd, { recursive: true, force: true })
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  } else {
+    const overlay = mkdtempSync(join(tmpdir(), 'devterm-claude-'))
+    if (!extras?.nativeLocal) {
+      writeFileSync(join(overlay, 'CLAUDE.md'), claudeMd, { mode: 0o600 })
+    }
+    mcpPath = join(overlay, 'mcp-config.json')
+    writeFileSync(mcpPath, mcpJson, { mode: 0o600 })
+    cwd = extras?.spawnCwd || overlay
+    cleanup = () => {
+      try {
+        rmSync(overlay, { recursive: true, force: true })
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 
   const args = [
     '--mcp-config',
@@ -104,22 +134,24 @@ export async function prepareClaudeLaunch(
   const model = extras?.model?.trim()
   if (model) args.push('--model', model)
   const prompt = extras?.initialPrompt?.replace(/\s+$/u, '')
+  if (!extras?.freshSession) {
+    const resumeId = extras?.resumeNativeSessionId?.trim()
+    if (resumeId) {
+      args.push('--resume', resumeId)
+    } else if (extras?.resumeSessions && !prompt && hasClaudeSessionForCwd(cwd)) {
+      args.push('--continue')
+    }
+  }
   if (prompt) args.push(prompt)
 
   return {
     bin: await resolveClaudeBin(),
     args,
-    cwd: extras?.spawnCwd || overlay,
+    cwd,
     env: {},
     // A trailing prompt arg starts the interactive session with that input.
     promptDelivered: Boolean(prompt),
-    cleanup: () => {
-      try {
-        rmSync(overlay, { recursive: true, force: true })
-      } catch {
-        /* ignore */
-      }
-    }
+    cleanup
   }
 }
 

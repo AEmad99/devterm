@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { AgentKind, AgentUiMode } from '@shared/types'
+import type { AgentExecutionMode, AgentKind, AgentUiMode } from '@shared/types'
 import type { Session } from '../../store/sessions'
 import { useSessions } from '../../store/sessions'
 import { useSettings } from '../../store/settings'
@@ -48,8 +48,14 @@ function KindMark({ kind }: { kind: AgentKind }) {
 export default function PaneAgentControls({ session }: { session: Session }) {
   const persistAgentKind = useSettings((s) => s.setAgentKind)
   const settingsKind = useSettings((s) => s.agentKind)
+  const remoteDefaultMode = useSettings((s) => s.agentPreferences.remoteExecutionMode)
+  const setAgentPreferences = useSettings((s) => s.setAgentPreferences)
   const setAgentUi = useSessions((s) => s.setAgentUi)
   const kind = session.agentKind ?? settingsKind
+  const execMode: AgentExecutionMode =
+    session.kind === 'remote'
+      ? (session.agentExecutionMode ?? remoteDefaultMode ?? 'local-bridge')
+      : 'local-bridge'
   const agentUiMode = session.agentUiMode
   const agentAlive = !!agentUiMode
   const canStart = !session.closed && (session.kind === 'local' || !!session.context)
@@ -64,6 +70,15 @@ export default function PaneAgentControls({ session }: { session: Session }) {
       setMenuOpen(false)
     },
     [persistAgentKind, setAgentUi, session.id]
+  )
+
+  const pickExecMode = useCallback(
+    (next: AgentExecutionMode) => {
+      setAgentPreferences({ remoteExecutionMode: next })
+      setAgentUi(session.id, { executionMode: next })
+      setMenuOpen(false)
+    },
+    [setAgentPreferences, setAgentUi, session.id]
   )
 
   const startDocked = useCallback(() => {
@@ -92,7 +107,9 @@ export default function PaneAgentControls({ session }: { session: Session }) {
     ? session.kind === 'remote'
       ? 'Connect the SSH session first'
       : 'This terminal is closed'
-    : `Open ${label}`
+    : session.kind === 'remote' && execMode === 'remote-native'
+      ? `Open ${label} directly on remote host`
+      : `Open ${label}`
   const statusTip =
     agentUiMode === 'floating'
       ? `${label} is in a floating window`
@@ -137,7 +154,11 @@ export default function PaneAgentControls({ session }: { session: Session }) {
               onClick={() => setMenuOpen((v) => !v)}
             >
               <KindMark kind={kind} />
-              <span className="pane-agent-name">{label}</span>
+              <span className="pane-agent-name">
+                {session.kind === 'remote' && execMode === 'remote-native'
+                  ? `${label} · SSH`
+                  : label}
+              </span>
               <IconChevron size={10} />
             </button>
           </Tooltip>
@@ -148,7 +169,11 @@ export default function PaneAgentControls({ session }: { session: Session }) {
             <span className="pane-agent-status">
               <IconAgent size={14} />
               <KindMark kind={kind} />
-              <span className="pane-agent-name">{label}</span>
+              <span className="pane-agent-name">
+                {session.kind === 'remote' && execMode === 'remote-native'
+                  ? `${label} · SSH`
+                  : label}
+              </span>
             </span>
           </Tooltip>
           {pending && (
@@ -209,7 +234,10 @@ export default function PaneAgentControls({ session }: { session: Session }) {
         <KindMenu
           anchor={kindBtnRef.current}
           selected={kind}
+          isRemote={session.kind === 'remote'}
+          execMode={execMode}
           onPick={pickKind}
+          onPickExecMode={pickExecMode}
           onClose={() => setMenuOpen(false)}
         />
       )}
@@ -220,12 +248,18 @@ export default function PaneAgentControls({ session }: { session: Session }) {
 function KindMenu({
   anchor,
   selected,
+  isRemote,
+  execMode,
   onPick,
+  onPickExecMode,
   onClose
 }: {
   anchor: HTMLElement | null
   selected: AgentKind
+  isRemote: boolean
+  execMode: AgentExecutionMode
   onPick: (kind: AgentKind) => void
+  onPickExecMode: (mode: AgentExecutionMode) => void
   onClose: () => void
 }) {
   const menuRef = useRef<HTMLDivElement>(null)
@@ -243,7 +277,7 @@ function KindMenu({
 
   if (!anchor) return null
   const r = anchor.getBoundingClientRect()
-  const width = 196
+  const width = 204
   let left = r.right - width
   if (left < 8) left = r.left
   const maxLeft = window.innerWidth - width - 8
@@ -251,6 +285,29 @@ function KindMenu({
 
   return createPortal(
     <div ref={menuRef} className="pane-agent-menu" role="menu" style={{ top: r.bottom + 6, left }}>
+      {isRemote && (
+        <div className="pane-agent-menu-group">
+          <div className="pane-agent-menu-label">Remote runtime</div>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={execMode === 'local-bridge'}
+            className={`pane-agent-menu-item${execMode === 'local-bridge' ? ' is-selected' : ''}`}
+            onClick={() => onPickExecMode('local-bridge')}
+          >
+            <span className="pane-agent-menu-name">Local MCP bridge</span>
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={execMode === 'remote-native'}
+            className={`pane-agent-menu-item${execMode === 'remote-native' ? ' is-selected' : ''}`}
+            onClick={() => onPickExecMode('remote-native')}
+          >
+            <span className="pane-agent-menu-name">Run CLI on remote host</span>
+          </button>
+        </div>
+      )}
       {AGENT_KIND_MENU.map((group) => (
         <div key={group.group} className="pane-agent-menu-group">
           <div className="pane-agent-menu-label">{group.group}</div>

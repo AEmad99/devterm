@@ -5433,6 +5433,32 @@
   min-height: 0;
   gap: 8px;
 }
+.agent-history-panel .manager-head {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+.agent-history-panel .manager-head h2 {
+  margin: 0;
+  font-size: var(--fs-300);
+  white-space: nowrap;
+}
+.ah-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.ah-error-banner {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
 .ah-surface-tabs,
 .ah-entry-filters {
   display: flex;
@@ -5522,6 +5548,10 @@
 .ah-badge.is-live {
   color: var(--tab-status-ok, #34d399);
   background: color-mix(in srgb, var(--tab-status-ok, #34d399) 16%, transparent);
+}
+.ah-badge.is-origin {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .ah-session-meta,
 .ah-meta-sub {

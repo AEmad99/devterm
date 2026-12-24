@@ -1,5 +1,6 @@
 import type {
   AgentEffort,
+  AgentExecutionMode,
   AgentKind,
   AgentOpenResult,
   AgentUiMode,
@@ -42,11 +43,17 @@ export async function ensureAgent(opts: {
   sessionKind?: 'local' | 'remote'
   resumeHistoryId?: string
   freshSession?: boolean
+  executionMode?: AgentExecutionMode
+  resumeNativeSessionId?: string
 }): Promise<AgentOpenResult> {
   const preferences = useSettings.getState().agentPreferences
   const mode = opts.mode ?? AGENT_BRIDGE_POLICY
   const session = useSessions.getState().sessions.find((x) => x.id === opts.sessionId) ?? undefined
   const sessionKind = opts.sessionKind ?? (session?.kind === 'local' ? 'local' : 'remote')
+  const executionMode: AgentExecutionMode =
+    sessionKind === 'local'
+      ? 'local-bridge'
+      : (opts.executionMode ?? session?.agentExecutionMode ?? preferences.remoteExecutionMode ?? 'local-bridge')
   const result = await window.devterm.agent.open({
     sessionId: opts.sessionId,
     kind: opts.kind,
@@ -63,13 +70,16 @@ export async function ensureAgent(opts: {
     sessionKind,
     browserTools: useSettings.getState().agentPreferences.browserTools !== false,
     resumeHistoryId: opts.resumeHistoryId,
-    freshSession: opts.freshSession
+    freshSession: opts.freshSession,
+    executionMode,
+    resumeNativeSessionId: opts.resumeNativeSessionId
   })
   useSessions.getState().setAgentUi(opts.sessionId, {
     mode: opts.uiMode,
     kind: opts.kind,
     policyMode: mode,
-    ptyId: result.ptyId
+    ptyId: result.ptyId,
+    executionMode: result.executionMode ?? executionMode
   })
   return result
 }

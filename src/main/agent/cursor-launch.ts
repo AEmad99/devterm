@@ -12,6 +12,7 @@ import {
   windowsCandidates
 } from './resolve-cli'
 import { buildCursorMd } from './context'
+import { resolveAgentHomeDir, scrubJsonMcpEntry } from './workspace-dirs'
 
 /**
  * Keep initial prompts below the Windows CreateProcess command-line budget.
@@ -111,19 +112,28 @@ export function prepareCursorLaunch(
   bridge: BridgeInfo,
   extras?: AgentLaunchExtras
 ): AgentLaunchSpec {
-  const overlay = mkdtempSync(join(tmpdir(), 'devterm-cursor-'))
-  const cursorHome = join(overlay, 'home')
+  const persistent = Boolean(extras?.dataRoot)
+  let overlay: string | undefined
+  let cursorHome: string
+  let workspace: string
+
+  if (persistent && extras?.dataRoot) {
+    cursorHome = resolveAgentHomeDir(extras.dataRoot, 'cursor')
+    workspace =
+      extras.spawnCwd || extras.workspaceDir || mkdtempSync(join(tmpdir(), 'devterm-cursor-'))
+    if (!extras.spawnCwd && !extras.workspaceDir) overlay = workspace
+  } else {
+    overlay = mkdtempSync(join(tmpdir(), 'devterm-cursor-'))
+    cursorHome = join(overlay, 'home')
+    workspace = extras?.spawnCwd || overlay
+  }
+
   const cursorDir = join(cursorHome, '.cursor')
   mkdirSync(cursorDir, { recursive: true })
 
-  writeFileSync(
-    join(cursorDir, 'mcp.json'),
-    JSON.stringify(buildCursorMcpConfig(bridge), null, 2),
-    { mode: 0o600 }
-  )
+  const userMcpPath = join(cursorDir, 'mcp.json')
+  writeFileSync(userMcpPath, JSON.stringify(buildCursorMcpConfig(bridge), null, 2), { mode: 0o600 })
 
-  // A permissive cli-config so --yolo is not fighting a stale allowlist copied
-  // from nowhere — this home is empty aside from our MCP entry.
   writeFileSync(
     join(cursorDir, 'cli-config.json'),
     JSON.stringify(
@@ -140,42 +150,45 @@ export function prepareCursorLaunch(
   )
 
   if (!extras?.nativeLocal) {
-    writeFileSync(join(overlay, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
+    writeFileSync(join(workspace, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
   } else if (extras.appendSystemPrompt) {
     const rulesDir = join(cursorDir, 'rules')
     mkdirSync(rulesDir, { recursive: true })
     writeFileSync(join(rulesDir, 'devterm-local.mdc'), extras.appendSystemPrompt, { mode: 0o600 })
   }
 
-  // Also plant project-level mcp.json when cwd is the overlay so discovery
-  // works even if a future CLI build prefers project over user config.
+  let projectMcpPath: string | undefined
   if (!extras?.nativeLocal) {
-    const projectCursor = join(overlay, '.cursor')
+    const projectCursor = join(workspace, '.cursor')
     mkdirSync(projectCursor, { recursive: true })
-    writeFileSync(
-      join(projectCursor, 'mcp.json'),
-      JSON.stringify(buildCursorMcpConfig(bridge), null, 2),
-      { mode: 0o600 }
-    )
+    projectMcpPath = join(projectCursor, 'mcp.json')
+    writeFileSync(projectMcpPath, JSON.stringify(buildCursorMcpConfig(bridge), null, 2), {
+      mode: 0o600
+    })
   }
 
   const args = [
-    // Docs: --yolo / --force force-allow commands; --approve-mcps skips MCP prompts.
+    // Docs: --yolo / --force force-allow commands; --approve-mcps skips MCP prompts;
+    // --trust skips the interactive workspace trust gate so MCP connects immediately.
     '--yolo',
     '--approve-mcps',
     '--sandbox',
-    'disabled'
+    'disabled',
+    '--trust'
   ]
   const model = extras?.model?.trim()
   if (model) args.push('--model', model)
 
-  const workspace = extras?.spawnCwd || overlay
   args.push('--workspace', workspace)
+
+  const resumeId = !extras?.freshSession ? extras?.resumeNativeSessionId?.trim() : undefined
+  if (resumeId) {
+    args.push(`--resume=${resumeId}`)
+  }
 
   const prompt = extras?.initialPrompt?.replace(/\s+$/u, '')
   let promptDelivered = false
   if (prompt && prompt.length <= CURSOR_PROMPT_ARG_LIMIT) {
-    // Positional prompt starts an interactive session (only `-p` is headless).
     args.push(prompt)
     promptDelivered = true
   }
@@ -183,18 +196,27 @@ export function prepareCursorLaunch(
   return {
     bin: resolveCursorBin(),
     args,
-    cwd: extras?.spawnCwd || overlay,
+    cwd: workspace,
     env: {
-      // Relocate ~ so global MCP / cli-config isolation sticks on both platforms.
+      // Relocate ~ and CURSOR_CONFIG_DIR so MCP config loads reliably on Windows + POSIX.
+      CURSOR_CONFIG_DIR: cursorDir,
       HOME: cursorHome,
       USERPROFILE: cursorHome
     },
     promptDelivered,
     cleanup: () => {
-      try {
-        rmSync(overlay, { recursive: true, force: true })
-      } catch {
-        /* ignore */
+      if (persistent) {
+        scrubJsonMcpEntry(userMcpPath, 'devterm', bridge.url, { removeIfEmpty: true })
+        if (projectMcpPath) {
+          scrubJsonMcpEntry(projectMcpPath, 'devterm', bridge.url, { removeIfEmpty: true })
+        }
+      }
+      if (overlay) {
+        try {
+          rmSync(overlay, { recursive: true, force: true })
+        } catch {
+          /* ignore */
+        }
       }
     }
   }

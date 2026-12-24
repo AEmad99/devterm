@@ -32,7 +32,7 @@ function ContextBadge({ ctx }: { ctx?: HostContext }) {
   )
 }
 
-function agentLabel(state?: string): string | null {
+function agentLabel(state?: string, isLocal?: boolean): string | null {
   if (!state) return null
   switch (state) {
     case 'connecting':
@@ -40,9 +40,9 @@ function agentLabel(state?: string): string | null {
     case 'starting':
       return 'Starting bridge'
     case 'listening':
-      return 'Waiting for agent'
+      return isLocal ? 'Local agent' : 'MCP standby'
     case 'connected':
-      return 'Agent connected'
+      return isLocal ? 'Local agent' : 'Agent connected'
     case 'disconnected':
       return 'Bridge disconnected'
     case 'stopped':
@@ -243,7 +243,7 @@ export default function StatusBar({ workspaceActions }: { workspaceActions?: Wor
     ? 'Agent failed'
     : active.agentExited
       ? 'Agent exited'
-      : agentLabel(active.agentBridgeState)
+      : agentLabel(active.agentBridgeState, active.kind === 'local')
   const agentTone = active.agentPendingApproval
     ? 'warn'
     : active.agentStartError || active.agentExited

@@ -41,6 +41,23 @@ export type PtyDataListener = (data: string) => void
  * refuse to inherit a parent `NO_COLOR` / `FORCE_COLOR=0` — otherwise Muse and
  * similar TUIs auto-detect a 16-color terminal and skip syntax themes.
  */
+const LOOPBACK_NO_PROXY = ['127.0.0.1', 'localhost', '::1']
+
+function mergeNoProxy(existing: string | undefined): string {
+  const parts = (existing ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const lower = new Set(parts.map((p) => p.toLowerCase()))
+  for (const host of LOOPBACK_NO_PROXY) {
+    if (!lower.has(host)) {
+      parts.push(host)
+      lower.add(host)
+    }
+  }
+  return parts.join(',')
+}
+
 export function buildPtyBaseEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const baseEnv: Record<string, string> = {}
   for (const [k, v] of Object.entries(source)) {
@@ -58,6 +75,11 @@ export function buildPtyBaseEnv(source: NodeJS.ProcessEnv = process.env): Record
     baseEnv[k] = v
   }
   baseEnv.COLORTERM = 'truecolor'
+  // Never let HTTP_PROXY / HTTPS_PROXY / ALL_PROXY intercept DevTerm's
+  // localhost MCP bridge (127.0.0.1:<port>/mcp).
+  const noProxy = mergeNoProxy(baseEnv.NO_PROXY ?? baseEnv.no_proxy)
+  baseEnv.NO_PROXY = noProxy
+  baseEnv.no_proxy = noProxy
   return baseEnv
 }
 
@@ -184,12 +206,19 @@ function hasRealOutput(data: string): boolean {
   return data.replace(ANSI_OR_CTRL, '').length > 0
 }
 
+export interface ExternalPtyHandle {
+  write: (data: string) => void
+  resize: (cols: number, rows: number) => void
+  kill: () => void
+}
+
 /**
  * Owns local node-pty processes. Phase 1 spawns the local shell; later phases
  * (agent pane) spawn the interactive `pi` CLI through this same manager.
  */
 export class PtyManager {
   private ptys = new Map<string, IPty>()
+  private externalPtys = new Map<string, ExternalPtyHandle>()
   /**
    * Per-id exit listeners. The agent IPC subscribes here so an agent PTY
    * exit can tear down the MCP bridge + temp dir immediately instead of
@@ -199,6 +228,59 @@ export class PtyManager {
   private dataListeners = new Map<string, Set<PtyDataListener>>()
 
   constructor(private handlers: PtyHandlers) {}
+
+  /**
+   * Attach a non-node-pty interactive stream (e.g. a remote-native agent CLI
+   * running over an auxiliary SSH shell channel) so it shares the exact same
+   * `pty:data:<id>` / `pty:exit:<id>` / `pty:input` / `pty:resize` pipeline
+   * across docked, hidden, and floating AgentPane views.
+   */
+  attachExternal(
+    handle: ExternalPtyHandle,
+    requestedId?: string
+  ): {
+    id: string
+    emitData: (data: string) => void
+    emitExit: (exitCode: number | undefined, signal?: number) => void
+  } {
+    const id = requestedId ?? randomUUID()
+    if (this.ptys.has(id) || this.externalPtys.has(id)) {
+      throw new Error(`PTY id is already active: ${id}`)
+    }
+    this.externalPtys.set(id, handle)
+    const emitData = (data: string) => {
+      if (this.externalPtys.get(id) !== handle) return
+      this.handlers.onData(id, data)
+      const listeners = this.dataListeners.get(id)
+      if (listeners) {
+        for (const cb of [...listeners]) {
+          try {
+            cb(data)
+          } catch (err) {
+            console.error('[pty] data listener threw:', err)
+          }
+        }
+      }
+    }
+    const emitExit = (exitCode: number | undefined, signal?: number) => {
+      if (this.externalPtys.get(id) !== handle) return
+      this.externalPtys.delete(id)
+      this.dataListeners.delete(id)
+      const set = this.exitListeners.get(id)
+      this.exitListeners.delete(id)
+      this.handlers.onExit(id, exitCode, signal)
+      if (set) {
+        for (const cb of set) {
+          try {
+            cb(exitCode, signal)
+          } catch (err) {
+            console.error('[pty] exit listener threw:', err)
+          }
+        }
+      }
+    }
+    return { id, emitData, emitExit }
+  }
 
   /**
    * Subscribe to the exit of a single PTY. Returns a disposer. Fired from
@@ -367,22 +449,41 @@ export class PtyManager {
   // hasn't cleaned up yet — a no-op is the right outcome, not a crash.
   input(id: string, data: string): void {
     try {
-      this.ptys.get(id)?.write(data)
+      const local = this.ptys.get(id)
+      if (local) {
+        local.write(data)
+        return
+      }
+      this.externalPtys.get(id)?.write(data)
     } catch {
       /* pty already dead */
     }
   }
 
   resize(id: string, cols: number, rows: number): void {
-    const p = this.ptys.get(id)
     try {
-      if (p && cols > 0 && rows > 0) p.resize(cols, rows)
+      if (cols <= 0 || rows <= 0) return
+      const p = this.ptys.get(id)
+      if (p) {
+        p.resize(cols, rows)
+        return
+      }
+      this.externalPtys.get(id)?.resize(cols, rows)
     } catch {
       /* pty already dead */
     }
   }
 
   kill(id: string): void {
+    const ext = this.externalPtys.get(id)
+    if (ext) {
+      this.externalPtys.delete(id)
+      try {
+        ext.kill()
+      } catch {
+        /* already gone */
+      }
+    }
     const p = this.ptys.get(id)
     if (p) {
       try {
@@ -423,7 +524,7 @@ export class PtyManager {
   }
 
   killAll(): void {
-    for (const id of [...this.ptys.keys()]) this.kill(id)
+    for (const id of [...this.ptys.keys(), ...this.externalPtys.keys()]) this.kill(id)
   }
 }
 

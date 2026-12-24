@@ -255,4 +255,178 @@ describe('AgentHistoryStore', () => {
       env.cleanup()
     }
   })
+
+  it('parses Claude Code and Codex native JSONL transcripts via extraNativeSources', () => {
+    const env = makeDirs()
+    const claudeDir = join(env.root, 'claude-projects', '-srv-app')
+    const codexDir = join(env.root, 'codex-sessions', '2026', '12', '24')
+    mkdirSync(claudeDir, { recursive: true })
+    mkdirSync(codexDir, { recursive: true })
+    try {
+      writeFileSync(
+        join(claudeDir, 'claude-uuid-1.jsonl'),
+        [
+          JSON.stringify({
+            type: 'user',
+            isMeta: true,
+            sessionId: 'claude-uuid-1',
+            cwd: '/srv/app',
+            timestamp: '2026-12-24T08:00:00.000Z',
+            message: { role: 'user', content: '<command-name>/init</command-name>' }
+          }),
+          JSON.stringify({
+            type: 'user',
+            sessionId: 'claude-uuid-1',
+            cwd: '/srv/app',
+            timestamp: '2026-12-24T08:00:02.000Z',
+            message: { role: 'user', content: 'Debug the worker memory leak' }
+          }),
+          JSON.stringify({
+            type: 'assistant',
+            sessionId: 'claude-uuid-1',
+            timestamp: '2026-12-24T08:00:08.000Z',
+            message: {
+              role: 'assistant',
+              content: [
+                { type: 'text', text: 'Inspecting heap snapshots.' },
+                { type: 'tool_use', name: 'Bash', input: { command: 'ps aux' } }
+              ]
+            }
+          })
+        ].join('\n') + '\n',
+        'utf8'
+      )
+
+      writeFileSync(
+        join(codexDir, 'rollout-codex-2.jsonl'),
+        [
+          JSON.stringify({
+            type: 'session_meta',
+            timestamp: '2026-12-24T08:05:00.000Z',
+            payload: { id: 'codex-uuid-2', cwd: '/srv/api' }
+          }),
+          JSON.stringify({
+            type: 'event_msg',
+            timestamp: '2026-12-24T08:05:05.000Z',
+            payload: { type: 'user_message', message: 'Rotate TLS certs on staging' }
+          }),
+          JSON.stringify({
+            type: 'response_item',
+            timestamp: '2026-12-24T08:05:12.000Z',
+            payload: {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: 'Renewed staging cert via certbot.' }]
+            }
+          })
+        ].join('\n') + '\n',
+        'utf8'
+      )
+
+      const store = new AgentHistoryStore({
+        baseDir: env.baseDir,
+        nativeSessionDir: env.nativeSessionDir,
+        extraNativeSources: [
+          { dir: join(env.root, 'claude-projects'), kind: 'claude', maxDepth: 2 },
+          { dir: join(env.root, 'codex-sessions'), kind: 'codex', maxDepth: 4 }
+        ]
+      })
+      const list = store.list()
+      assert.equal(list.length, 2)
+      const claudeRec = list.find((s) => s.kind === 'claude')
+      const codexRec = list.find((s) => s.kind === 'codex')
+      assert.ok(claudeRec && codexRec)
+      assert.equal(claudeRec.origin, 'local-native')
+      assert.equal(claudeRec.title, 'Debug the worker memory leak')
+      assert.equal(codexRec.title, 'Rotate TLS certs on staging')
+    } finally {
+      env.cleanup()
+    }
+  })
+
+  it('does not hijack another live active pane record and discards failed empty records', () => {
+    const env = makeDirs()
+    try {
+      const store = new AgentHistoryStore({
+        baseDir: env.baseDir,
+        nativeSessionDir: env.nativeSessionDir
+      })
+      const paneA = store.prepareLaunch({
+        liveSessionId: 'pane-a',
+        kind: 'claude',
+        sessionKind: 'remote',
+        defaultMemoryKey: 'remote-box',
+        hostLabel: 'ubuntu@box',
+        resumeSessions: true
+      })
+      const paneB = store.prepareLaunch({
+        liveSessionId: 'pane-b',
+        kind: 'claude',
+        sessionKind: 'remote',
+        defaultMemoryKey: 'remote-box',
+        hostLabel: 'ubuntu@box',
+        resumeSessions: true
+      })
+      assert.notEqual(paneA.session.id, paneB.session.id)
+      assert.equal(paneB.isNewRecord, true)
+
+      store.discardIfEmpty(paneB.session.id)
+      assert.equal(store.get(paneB.session.id), null)
+      assert.ok(store.get(paneA.session.id))
+    } finally {
+      env.cleanup()
+    }
+  })
+
+  it('upserts remote-host discovered sessions and hydrates remote transcripts', () => {
+    const env = makeDirs()
+    try {
+      const store = new AgentHistoryStore({
+        baseDir: env.baseDir,
+        nativeSessionDir: env.nativeSessionDir
+      })
+      const upserted = store.upsertRemoteDiscoveredSessions([
+        {
+          kind: 'claude',
+          hostKey: 'remote-prod',
+          hostLabel: 'ubuntu@prod',
+          connectionId: 'conn-1',
+          remoteTranscriptPath: '/home/ubuntu/.claude/projects/-srv-app/abc.jsonl',
+          nativeSessionId: 'abc',
+          cwd: '/srv/app',
+          title: 'Investigate 502 errors',
+          updatedAt: Date.now()
+        }
+      ])
+      assert.equal(upserted.length, 1)
+      assert.equal(upserted[0].origin, 'remote-host')
+
+      const raw = [
+        JSON.stringify({
+          type: 'user',
+          sessionId: 'abc',
+          cwd: '/srv/app',
+          timestamp: '2026-12-24T07:00:00.000Z',
+          message: { role: 'user', content: 'Investigate 502 errors on nginx' }
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          sessionId: 'abc',
+          timestamp: '2026-12-24T07:00:10.000Z',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Found exhausted upstream worker pool.' }]
+          }
+        })
+      ].join('\n')
+
+      const detail = store.hydrateRemoteTranscript(upserted[0].id, raw)
+      assert.ok(detail)
+      assert.equal(detail.entries.length, 2)
+      assert.match(detail.continuityBrief, /Investigate 502 errors on nginx/)
+      assert.match(detail.continuityBrief, /exhausted upstream worker pool/)
+    } finally {
+      env.cleanup()
+    }
+  })
 })

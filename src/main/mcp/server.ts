@@ -233,6 +233,12 @@ export class McpBridge {
     // no rebinding protection, so reject both here before touching the transport.
     const reject = (status: number, text: string, reason: string) => {
       console.warn(`[mcp] ${req.method ?? 'UNKNOWN'} ${req.url ?? '/'} -> ${status}: ${reason}`)
+      recordBridgeActivity({
+        sessionId: this.deps.sessionId,
+        kind: 'bridge_state',
+        detail: `MCP ${req.method ?? 'request'} rejected (${status}): ${reason}`,
+        ok: false
+      })
       if (
         !this.stopped &&
         (this.state === 'starting' || this.state === 'listening' || this.state === 'disconnected')
@@ -242,13 +248,18 @@ export class McpBridge {
       if (!res.headersSent) res.writeHead(status, { 'content-type': 'text/plain' }).end(text)
     }
 
-    if (req.headers['origin']) {
-      reject(403, 'forbidden', 'unexpected Origin header')
+    const host = (firstHeader(req.headers['host']) ?? '').toLowerCase()
+    const validHost =
+      host === `127.0.0.1:${this.port}` ||
+      host === `localhost:${this.port}` ||
+      host === `[::1]:${this.port}`
+    if (!validHost) {
+      reject(403, 'forbidden', `unexpected Host header (${host || 'missing'})`)
       return
     }
-    const host = req.headers['host']
-    if (host !== `127.0.0.1:${this.port}` && host !== `localhost:${this.port}`) {
-      reject(403, 'forbidden', `unexpected Host header (${host ?? 'missing'})`)
+    const origin = firstHeader(req.headers['origin'])
+    if (origin && !isLoopbackOrigin(origin)) {
+      reject(403, 'forbidden', `unexpected Origin header (${origin})`)
       return
     }
     if (!safeBearerEqual(req.headers['authorization'], `Bearer ${this.token}`)) {
@@ -279,9 +290,16 @@ export class McpBridge {
       res.once('close', () => {
         this.activeStreams = Math.max(0, this.activeStreams - 1)
         if (!this.stopped && this.state !== 'error') {
+          // A client that drops a standalone GET SSE stream while still holding
+          // an initialized POST session (`transports.size > 0`) is still connected.
+          const stillAlive = this.activeStreams > 0 || this.transports.size > 0
           this.emit(
-            this.activeStreams > 0 ? 'connected' : 'disconnected',
-            this.activeStreams > 0 ? 'Agent MCP stream connected' : 'Agent MCP stream closed'
+            stillAlive ? 'connected' : 'disconnected',
+            this.activeStreams > 0
+              ? 'Agent MCP stream connected'
+              : stillAlive
+                ? 'Agent MCP session active (HTTP)'
+                : 'Agent MCP stream closed'
           )
         }
       })
@@ -461,6 +479,28 @@ export class McpBridge {
 function firstHeader(value: string | string[] | undefined): string | undefined {
   if (Array.isArray(value)) return value[0]
   return value
+}
+
+/**
+ * Allow loopback or `null` Origin headers when paired with the per-session
+ * bearer token (some CLI HTTP runtimes attach `Origin: http://localhost`),
+ * while still rejecting any external web origin to prevent DNS rebinding.
+ */
+function isLoopbackOrigin(origin: string): boolean {
+  const trimmed = origin.trim().toLowerCase()
+  if (trimmed === 'null') return true
+  try {
+    const parsed = new URL(trimmed)
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '::1' ||
+        parsed.hostname === '[::1]')
+    )
+  } catch {
+    return false
+  }
 }
 
 /**
