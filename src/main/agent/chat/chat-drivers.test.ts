@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { AcpClient } from './acp-client'
+import { AcpClient, formatAcpToolLabel, type AcpCatalogUpdate } from './acp-client'
 import { PiRpcClient } from './pi-rpc'
 import { StreamJsonTurnParser } from './stream-json'
 import { buildRemoteChatShellCommand, createLineSplitter } from './transport'
@@ -210,7 +210,130 @@ describe('AcpClient', () => {
     assert.equal(thought, 'checking')
     assert.equal(text, 'All green.')
     assert.ok(permReqId.length > 0)
-    assert.deepEqual(tools, ['Read file:running'])
+    assert.deepEqual(tools, ['Read:running'])
+  })
+
+  it('normalizes and deduplicates verbose ACP tool titles and preserves richer names on update', () => {
+    assert.deepEqual(
+      formatAcpToolLabel(
+        'File /C:/Users/ahmed/.gemini/antigravity-cli/mcp/devterm/get_host_context.json',
+        'read',
+        undefined
+      ),
+      { name: 'Read', summary: '…/mcp/devterm/get_host_context.json' }
+    )
+    assert.deepEqual(
+      formatAcpToolLabel('MCP Tool get_host_context', 'other', undefined),
+      { name: 'get_host_context', summary: undefined }
+    )
+    assert.deepEqual(
+      formatAcpToolLabel('MCP Tool', 'other', undefined, {
+        name: 'get_host_context',
+        summary: undefined
+      }),
+      { name: 'get_host_context', summary: undefined }
+    )
+    assert.deepEqual(
+      formatAcpToolLabel('MCP Tool', 'other', undefined),
+      { name: 'MCP Tool', summary: undefined }
+    )
+  })
+
+  it('captures ACP models, configOptions efforts, and available_commands_update', async () => {
+    const updates: AcpCatalogUpdate[] = []
+    let stdoutSink!: (chunk: string) => void
+    const sentMethods: Array<{ method: string; params: Record<string, unknown> }> = []
+
+    const client = new AcpClient({
+      onTextDelta: () => undefined,
+      onThinkingDelta: () => undefined,
+      onToolUpsert: () => undefined,
+      onPermissionRequest: () => undefined,
+      onCatalogUpdate: (u) => updates.push(u),
+      onExit: () => undefined
+    })
+
+    await client.start(
+      ({ onStdout }) => {
+        stdoutSink = onStdout
+        return {
+          write: (data) => {
+            const msg = JSON.parse(data.trim()) as {
+              id?: number
+              method: string
+              params?: Record<string, unknown>
+            }
+            sentMethods.push({ method: msg.method, params: msg.params ?? {} })
+            if (msg.method === 'initialize') {
+              stdoutSink(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\n')
+            } else if (msg.method === 'session/new') {
+              stdoutSink(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: {
+                    sessionId: 'acp-cat',
+                    models: {
+                      currentModelId: 'gemini-2.5-pro',
+                      availableModels: [
+                        { modelId: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
+                        { modelId: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' }
+                      ]
+                    },
+                    configOptions: [
+                      {
+                        id: 'thought_level',
+                        name: 'Thinking Level',
+                        category: 'thought_level',
+                        type: 'select',
+                        currentValue: 'medium',
+                        options: [
+                          { value: 'low', name: 'Low' },
+                          { value: 'medium', name: 'Medium' },
+                          { value: 'high', name: 'High' }
+                        ]
+                      }
+                    ]
+                  }
+                }) + '\n'
+              )
+            } else if (msg.method === 'session/set_model' || msg.method === 'session/set_config_option') {
+              stdoutSink(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\n')
+            }
+          },
+          endInput: () => undefined,
+          close: () => undefined
+        }
+      },
+      { cwd: '/repo', model: 'gemini-2.5-flash', effort: 'high' }
+    )
+
+    stdoutSink(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          update: {
+            sessionUpdate: 'available_commands_update',
+            availableCommands: [
+              { name: 'plan', description: 'Create a plan' },
+              { name: 'review', description: 'Review changes', input: { hint: '[branch]' } }
+            ]
+          }
+        }
+      }) + '\n'
+    )
+
+    assert.equal(updates[0]?.model, 'gemini-2.5-pro')
+    assert.deepEqual(updates[0]?.availableEfforts, ['low', 'medium', 'high'])
+    assert.equal(updates[0]?.availableModels?.length, 2)
+    assert.equal(updates.at(-1)?.commands?.[1]?.argsHint, '[branch]')
+    assert.ok(sentMethods.some((m) => m.method === 'session/set_model' && m.params.modelId === 'gemini-2.5-flash'))
+    assert.ok(
+      sentMethods.some(
+        (m) => m.method === 'session/set_config_option' && m.params.configId === 'thought_level' && m.params.value === 'high'
+      )
+    )
   })
 })
 

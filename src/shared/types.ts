@@ -462,6 +462,32 @@ export interface AgentChatPermissionRequest {
 
 export type AgentChatProtocol = 'pi-rpc' | 'acp' | 'stream-json'
 
+export interface AgentChatModelOption {
+  id: string
+  label: string
+  provider?: string
+  group?: string
+  /** Supported reasoning effort IDs for this model/agent (e.g. ['low', 'medium', 'high', 'max']). */
+  reasoningLevels?: string[]
+}
+
+export interface AgentChatSlashCommand {
+  /** Command name without leading `/`. */
+  name: string
+  description: string
+  source: 'builtin' | 'agent' | 'skill'
+  argsHint?: string
+}
+
+export interface AgentChatCatalog {
+  kind: AgentKind
+  model?: string
+  effort?: string
+  models: AgentChatModelOption[]
+  efforts: string[]
+  commands: AgentChatSlashCommand[]
+}
+
 export interface AgentChatState {
   sessionId: string
   kind: AgentKind
@@ -475,6 +501,11 @@ export interface AgentChatState {
   error?: string
   nativeSessionId?: string
   historyId?: string
+  model?: string
+  effort?: string
+  availableModels?: AgentChatModelOption[]
+  availableEfforts?: string[]
+  commands?: AgentChatSlashCommand[]
 }
 
 export interface AgentChatSendOpts {
@@ -488,6 +519,8 @@ export interface AgentChatSendOpts {
   preferences?: AgentPreferences
   model?: string
   effort?: AgentEffort
+  /** Raw provider reasoning level (e.g. `off`, `minimal`, `xhigh`, `max`). */
+  reasoningEffort?: string
   title?: string
   browserTools?: boolean
   /** Attach mentioned file contents inline even for native/local workspaces. */
@@ -1099,6 +1132,10 @@ export const IPC = {
   agentChatPermissionReply: 'agent-chat:permission-reply',
   agentChatEvent: 'agent-chat:event', // suffixed :<sessionId>
   agentChatSearchFiles: 'agent-chat:search-files',
+  agentChatGetCatalog: 'agent-chat:get-catalog',
+  agentChatSetModel: 'agent-chat:set-model',
+  agentChatSetEffort: 'agent-chat:set-effort',
+  agentChatCompact: 'agent-chat:compact',
 
   // Local-only process telemetry (no analytics or network reporting).
   performanceSnapshot: 'performance:snapshot',
@@ -1479,6 +1516,10 @@ export interface DevTermApi {
       limit?: number
       forceRefresh?: boolean
     }): Promise<WorkspaceFileSearchResult>
+    getCatalog(opts: { sessionId: string; kind: AgentKind }): Promise<AgentChatCatalog>
+    setModel(sessionId: string, model: string, kind?: AgentKind): Promise<AgentChatState | null>
+    setEffort(sessionId: string, effort: string, kind?: AgentKind): Promise<AgentChatState | null>
+    compact(sessionId: string): Promise<{ ok: boolean; error?: string }>
   }
   performance: {
     snapshot(): Promise<PerformanceSnapshot>

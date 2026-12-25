@@ -21,9 +21,11 @@ import {
   type AgentUiMode,
   type AgentWindowOpenOpts,
   type AgentBridgeStatus,
+  type AgentChatCatalog,
   type AgentChatEvent,
   type AgentChatSendOpts,
   type AgentChatState,
+  type AgentKind,
   type WorkspaceFileSearchResult,
   type ConfirmRequest,
   type SavedConnection,
@@ -215,7 +217,15 @@ const api: DevTermApi = {
     onEvent: (sessionId, cb) =>
       subscribe<AgentChatEvent>(`${IPC.agentChatEvent}:${sessionId}`, cb),
     searchFiles: (opts): Promise<WorkspaceFileSearchResult> =>
-      ipcRenderer.invoke(IPC.agentChatSearchFiles, opts)
+      ipcRenderer.invoke(IPC.agentChatSearchFiles, opts),
+    getCatalog: (opts): Promise<AgentChatCatalog> =>
+      ipcRenderer.invoke(IPC.agentChatGetCatalog, opts),
+    setModel: (sessionId: string, model: string, kind?: AgentKind): Promise<AgentChatState | null> =>
+      ipcRenderer.invoke(IPC.agentChatSetModel, sessionId, model, kind),
+    setEffort: (sessionId: string, effort: string, kind?: AgentKind): Promise<AgentChatState | null> =>
+      ipcRenderer.invoke(IPC.agentChatSetEffort, sessionId, effort, kind),
+    compact: (sessionId: string): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke(IPC.agentChatCompact, sessionId)
   },
   performance: {
     snapshot: () => ipcRenderer.invoke(IPC.performanceSnapshot)

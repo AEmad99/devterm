@@ -3,6 +3,31 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## 1.10.0 — 2026-12-25
+
+### Added
+
+- **Model & Reasoning Effort Picker in Agent Chat** (`ChatModelPicker.tsx`, `EffortGlyph.tsx`, `src/main/agent/chat/catalog.ts`):
+  - Added a T3 Code-style two-column **Model + Effort** picker inside the floating composer bar with grouped searchable models, custom model ID entry, and rising whole-pixel reasoning effort bars.
+  - Added live model and effort synchronization for **Pi RPC** (`get_available_models`, `get_available_thinking_levels`, `set_model`, `set_thinking_level`) and **ACP** (`session/new` `models`/`configOptions`, `config_option_update`, `session/set_model`, `session/set_config_option`), plus curated per-agent presets and CLI flag forwarding for all 10 agents (`devterm`, `pi`, `claude`, `opencode`, `kimi`, `grok`, `codex`, `antigravity`, `muse`, `cursor`).
+  - Added Antigravity `--model` forwarding in `stream-json` fallback mode.
+- **Slash Commands (`/`) Menu in Agent Chat** (`src/renderer/lib/chat-commands.ts`):
+  - Typing `/` or clicking the `/` button opens a fuzzy-filtered command palette combining DevTerm built-in commands (`/model`, `/effort`, `/clear`, `/compact`, `/cli`, `/history`, `/help`), live runtime-reported commands/skills from **Pi RPC** (`get_commands`) and **ACP** (`available_commands_update`), and per-agent CLI command catalogs.
+  - Supports direct Pi RPC context compaction via `/compact` and cleanly forwards CLI-native commands straight to the agent.
+
+### Changed
+
+- **T3 Code-aligned Agent Chat UI overhaul** (`AgentChatPane.tsx`, `src/renderer/styles/terminal.css`):
+  - Rebuilt the header with a custom icon agent dropdown, subtle segmented `SSH Direct | Local MCP` and `Chat | CLI` pills, and quiet ghost icon buttons for **History** and **New thread**.
+  - Centered the reading column (`max-width: 780px`) with right-aligned user bubbles, clean assistant Markdown prose with hover copy button, borderless muted **Thought process** toggles that auto-collapse when text or tools begin, and compact single-line **WorkLog** tool rows (with collapsible grouping for 5+ completed calls and expandable arguments/output drawers).
+  - Moved workspace context into a sleek **Context Strip** beneath a floating rounded composer card featuring the Model + Effort trigger, `/` commands button, `@` file mention button, inline-content toggle, and circular **Send** / **Stop** button.
+
+### Fixed
+
+- **Arrow-key scrolling in `@` file mention & `/` command popovers**: added keyboard-triggered `scrollIntoView({ block: 'nearest' })` tracking (without fighting mouse hover) so moving selection down/up with arrow keys always keeps the highlighted row visible.
+- **Duplicated & noisy ACP tool labels** (`src/main/agent/chat/acp-client.ts`): normalized verbose titles (e.g. `MCP Tool get_host_context`, `File /C:/Users/.../mcp/devterm/foo.json`), prevented repeating `name` as `summary`, shortened absolute paths in timeline rows, and preserved richer tool names across subsequent `tool_call_update` frames.
+- **Header button styling leak**: removed `.agent-restart` reuse from Chat pane History / New thread buttons so they no longer render as bright solid accent pills.
+
 ## 1.9.0 — 2026-12-25
 
 ### Added

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -9,6 +10,7 @@ import {
   type ReactNode
 } from 'react'
 import {
+  ArrowUp,
   AtSign,
   Check,
   ChevronDown,
@@ -16,25 +18,29 @@ import {
   Copy,
   FileCode2,
   Folder,
+  History,
   Loader2,
   Paperclip,
   RefreshCw,
-  Send,
   ShieldAlert,
+  Slash,
   Sparkles,
   Square,
+  SquarePen,
   Terminal as TerminalIcon,
-  Trash2,
-  Wrench,
   X
 } from 'lucide-react'
 import type {
+  AgentChatCatalog,
   AgentChatEvent,
   AgentChatMention,
   AgentChatMessage,
+  AgentChatModelOption,
   AgentChatPart,
   AgentChatPermissionRequest,
+  AgentChatSlashCommand,
   AgentChatState,
+  AgentEffort,
   AgentExecutionMode,
   AgentKind,
   AgentSurfaceMode,
@@ -54,6 +60,28 @@ import {
   subscribeChatMentions,
   type ActiveAtTrigger
 } from '../../lib/chat-mentions'
+import {
+  filterSlashCommands,
+  findActiveSlashTrigger,
+  insertSlashCommand,
+  parseSubmittedSlashCommand,
+  type ActiveSlashTrigger
+} from '../../lib/chat-commands'
+import { ChatModelPicker } from './ChatModelPicker'
+
+type ToolPart = Extract<AgentChatPart, { type: 'tool' }>
+
+function closeOpenThinkingParts(parts: AgentChatPart[]): AgentChatPart[] {
+  let changed = false
+  const next = parts.map((p) => {
+    if (p.type === 'thinking' && !p.done) {
+      changed = true
+      return { ...p, done: true }
+    }
+    return p
+  })
+  return changed ? next : parts
+}
 
 function applyChatEvent(prev: AgentChatState | null, ev: AgentChatEvent): AgentChatState | null {
   if (ev.type === 'state') return ev.state
@@ -82,7 +110,7 @@ function applyChatEvent(prev: AgentChatState | null, ev: AgentChatEvent): AgentC
       ...prev,
       messages: prev.messages.map((m) => {
         if (m.id !== ev.messageId) return m
-        const parts = [...m.parts]
+        const parts = [...closeOpenThinkingParts(m.parts)]
         const last = parts[parts.length - 1]
         if (last && last.type === 'text') {
           parts[parts.length - 1] = { type: 'text', text: last.text + ev.delta }
@@ -116,10 +144,10 @@ function applyChatEvent(prev: AgentChatState | null, ev: AgentChatEvent): AgentC
       ...prev,
       messages: prev.messages.map((m) => {
         if (m.id !== ev.messageId) return m
-        const parts = [...m.parts]
+        const parts = [...closeOpenThinkingParts(m.parts)]
         const idx = parts.findIndex((p) => p.type === 'tool' && p.callId === ev.callId)
         if (idx >= 0) {
-          const cur = parts[idx] as Extract<AgentChatPart, { type: 'tool' }>
+          const cur = parts[idx] as ToolPart
           parts[idx] = {
             ...cur,
             name: ev.name || cur.name,
@@ -196,6 +224,50 @@ function protocolBadge(protocol?: string): string {
   return ''
 }
 
+function toStandardEffort(level: string | undefined): AgentEffort | undefined {
+  if (!level) return undefined
+  const v = level.toLowerCase()
+  if (v === 'low' || v === 'medium' || v === 'high' || v === 'max') return v
+  if (v === 'xhigh') return 'max'
+  if (v === 'minimal') return 'low'
+  return undefined
+}
+
+/** Deduplicate summary text defensively in case older/cached events carry repeated labels. */
+function distinctToolSummary(name: string, summary?: string): string | undefined {
+  if (!summary) return undefined
+  const n = name.replace(/\s+/g, ' ').trim().toLowerCase()
+  const s = summary.replace(/\s+/g, ' ').trim()
+  if (!s || s.toLowerCase() === n) return undefined
+  return s
+}
+
+/** Group consecutive tool parts into compact T3 Code WorkLog blocks. */
+type GroupedPart =
+  | { kind: 'part'; part: AgentChatPart; index: number }
+  | { kind: 'tool-group'; tools: ToolPart[]; startIndex: number }
+
+function groupMessageParts(parts: AgentChatPart[]): GroupedPart[] {
+  const out: GroupedPart[] = []
+  let i = 0
+  while (i < parts.length) {
+    const p = parts[i]
+    if (p.type === 'tool') {
+      const tools: ToolPart[] = []
+      const startIndex = i
+      while (i < parts.length && parts[i].type === 'tool') {
+        tools.push(parts[i] as ToolPart)
+        i++
+      }
+      out.push({ kind: 'tool-group', tools, startIndex })
+    } else {
+      out.push({ kind: 'part', part: p, index: i })
+      i++
+    }
+  }
+  return out
+}
+
 function MarkdownBlock({ text }: { text: string }) {
   const html = useMemo(() => renderMarkdownToSafeHtml(text), [text])
   const [copied, setCopied] = useState(false)
@@ -208,15 +280,12 @@ function MarkdownBlock({ text }: { text: string }) {
 
   return (
     <div className="agent-chat-md-wrap">
-      <div
-        className="agent-chat-md"
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
-      {text.length > 40 && (
+      <div className="agent-chat-md" dangerouslySetInnerHTML={{ __html: html }} />
+      {text.length > 32 && (
         <button
           type="button"
           className="agent-chat-copy-btn"
-          title="Copy reply markdown"
+          title="Copy reply"
           onClick={onCopy}
         >
           {copied ? <Check size={12} /> : <Copy size={12} />}
@@ -228,34 +297,56 @@ function MarkdownBlock({ text }: { text: string }) {
 
 function ThinkingBlock({ text, done }: { text: string; done?: boolean }) {
   const [open, setOpen] = useState(!done)
+  const userToggledRef = useRef(false)
+
+  // Automatically collapse once thinking completes (text/tools started or turn ended)
+  // unless the user manually expanded/collapsed it.
+  useEffect(() => {
+    if (done && !userToggledRef.current) {
+      setOpen(false)
+    }
+  }, [done])
+
+  const toggle = () => {
+    userToggledRef.current = true
+    setOpen((v) => !v)
+  }
+
   return (
-    <div className={`agent-chat-thinking${done ? '' : ' is-live'}`}>
-      <button
-        type="button"
-        className="agent-chat-thinking-head"
-        onClick={() => setOpen((v) => !v)}
-      >
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        {!done && <Loader2 size={12} className="agent-chat-spin" />}
-        <span>{done ? 'Thought process' : 'Thinking…'}</span>
+    <div className={`agent-chat-thinking${done ? '' : ' is-live'}${open ? ' is-open' : ''}`}>
+      <button type="button" className="agent-chat-thinking-head" onClick={toggle}>
+        <span className="agent-chat-thinking-icon">
+          {!done ? (
+            <Loader2 size={11} className="agent-chat-spin" />
+          ) : open ? (
+            <ChevronDown size={12} />
+          ) : (
+            <ChevronRight size={12} />
+          )}
+        </span>
+        <span className="agent-chat-thinking-label">
+          {done ? 'Thought process' : 'Thinking…'}
+        </span>
       </button>
-      {open && <pre className="agent-chat-thinking-body">{text}</pre>}
+      {open && <div className="agent-chat-thinking-body">{text}</div>}
     </div>
   )
 }
 
-function ToolCallCard({ part }: { part: Extract<AgentChatPart, { type: 'tool' }> }) {
+function WorkLogRow({ part }: { part: ToolPart }) {
   const [open, setOpen] = useState(false)
   const hasDetail = Boolean(part.args || part.output)
+  const summary = distinctToolSummary(part.name, part.summary)
+
   return (
-    <div className={`agent-chat-tool agent-chat-tool--${part.status}`}>
+    <div className={`agent-chat-wl-row agent-chat-wl-row--${part.status}`}>
       <button
         type="button"
-        className="agent-chat-tool-head"
+        className="agent-chat-wl-btn"
         disabled={!hasDetail}
         onClick={() => hasDetail && setOpen((v) => !v)}
       >
-        <span className="agent-chat-tool-icon">
+        <span className="agent-chat-wl-status">
           {part.status === 'running' ? (
             <Loader2 size={12} className="agent-chat-spin" />
           ) : part.status === 'error' ? (
@@ -264,29 +355,76 @@ function ToolCallCard({ part }: { part: Extract<AgentChatPart, { type: 'tool' }>
             <Check size={12} />
           )}
         </span>
-        <Wrench size={11} className="agent-chat-tool-wrench" />
-        <span className="agent-chat-tool-name">{part.name}</span>
-        {part.summary && <span className="agent-chat-tool-summary">{part.summary}</span>}
+        <span className="agent-chat-wl-name">{part.name}</span>
+        {summary && (
+          <span className="agent-chat-wl-summary" title={summary}>
+            {summary}
+          </span>
+        )}
         {hasDetail && (
-          <span className="agent-chat-tool-chev">
-            {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          <span className="agent-chat-wl-chev">
+            {open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
           </span>
         )}
       </button>
       {open && hasDetail && (
-        <div className="agent-chat-tool-body">
+        <div className="agent-chat-wl-detail">
           {part.args && (
-            <div className="agent-chat-tool-sec">
-              <div className="agent-chat-tool-sec-label">Arguments</div>
+            <div className="agent-chat-wl-sec">
+              <div className="agent-chat-wl-sec-label">Arguments</div>
               <pre>{part.args.slice(0, 6000)}</pre>
             </div>
           )}
           {part.output && (
-            <div className="agent-chat-tool-sec">
-              <div className="agent-chat-tool-sec-label">Output</div>
+            <div className="agent-chat-wl-sec">
+              <div className="agent-chat-wl-sec-label">Output</div>
               <pre>{part.output.slice(0, 12000)}</pre>
             </div>
           )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function WorkLogGroup({ tools }: { tools: ToolPart[] }) {
+  const anyRunning = tools.some((t) => t.status === 'running')
+  const errorCount = tools.filter((t) => t.status === 'error').length
+  const collapsible = tools.length >= 5 && !anyRunning
+  const [expanded, setExpanded] = useState(!collapsible)
+
+  useEffect(() => {
+    if (anyRunning) setExpanded(true)
+  }, [anyRunning])
+
+  if (!collapsible) {
+    return (
+      <div className="agent-chat-worklog">
+        {tools.map((t) => (
+          <WorkLogRow key={t.callId} part={t} />
+        ))}
+      </div>
+    )
+  }
+
+  return (
+    <div className="agent-chat-worklog is-grouped">
+      <button
+        type="button"
+        className="agent-chat-wl-group-head"
+        onClick={() => setExpanded((v) => !v)}
+      >
+        {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        <span>
+          {tools.length} tool calls
+          {errorCount > 0 ? ` · ${errorCount} failed` : ''}
+        </span>
+      </button>
+      {expanded && (
+        <div className="agent-chat-wl-group-body">
+          {tools.map((t) => (
+            <WorkLogRow key={t.callId} part={t} />
+          ))}
         </div>
       )}
     </div>
@@ -322,14 +460,88 @@ function PermissionCard({
             </button>
           )
         })}
-        <button
-          type="button"
-          className="agent-chat-perm-btn"
-          onClick={() => onReply(null)}
-        >
+        <button type="button" className="agent-chat-perm-btn" onClick={() => onReply(null)}>
           Cancel
         </button>
       </div>
+    </div>
+  )
+}
+
+function AgentKindDropdown({
+  value,
+  disabled,
+  onChange
+}: {
+  value: AgentKind
+  disabled?: boolean
+  onChange: (next: AgentKind) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  const icon = agentKindIcon(value)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent | globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  return (
+    <div className="agent-chat-agent-dd" ref={ref}>
+      <button
+        type="button"
+        className={`agent-chat-agent-btn${open ? ' is-open' : ''}`}
+        disabled={disabled}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {icon && <img className="agent-chat-kind-icon" src={icon} alt="" />}
+        <span>{agentKindLabel(value)}</span>
+        <ChevronDown size={12} className="agent-chat-agent-chev" />
+      </button>
+
+      {open && (
+        <div className="agent-chat-agent-menu" role="menu">
+          {AGENT_KIND_MENU.map((group) => (
+            <div key={group.group} className="agent-chat-agent-group">
+              <div className="agent-chat-agent-group-label">{group.group}</div>
+              {group.kinds.map((k) => {
+                const ki = agentKindIcon(k)
+                const active = k === value
+                return (
+                  <button
+                    key={k}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    className={`agent-chat-agent-row${active ? ' is-active' : ''}`}
+                    onClick={() => {
+                      onChange(k)
+                      setOpen(false)
+                    }}
+                  >
+                    {ki ? <img className="agent-chat-kind-icon" src={ki} alt="" /> : <span className="agent-chat-kind-spacer" />}
+                    <span>{agentKindLabel(k)}</span>
+                    {active && <Check size={12} className="agent-chat-agent-check" />}
+                  </button>
+                )
+              })}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
@@ -385,6 +597,12 @@ export default function AgentChatPane({
   }, [isLocal, selectedKind, storeSession?.agentExecutionMode])
 
   const [chatState, setChatState] = useState<AgentChatState | null>(null)
+  const [localNotices, setLocalNotices] = useState<AgentChatMessage[]>([])
+  const [catalog, setCatalog] = useState<AgentChatCatalog | null>(null)
+  const [selectedModel, setSelectedModel] = useState<string>('')
+  const [selectedEffort, setSelectedEffort] = useState<string>('')
+  const [modelPickerOpen, setModelPickerOpen] = useState(false)
+
   const [draft, setDraft] = useState('')
   const [mentions, setMentions] = useState<AgentChatMention[]>([])
   const [inlineFiles, setInlineFiles] = useState(false)
@@ -400,10 +618,35 @@ export default function AgentChatPane({
   const [filesLoading, setFilesLoading] = useState(false)
   const [selectedFileIdx, setSelectedFileIdx] = useState(0)
 
+  // /slash command autocomplete state
+  const [slashTrigger, setSlashTrigger] = useState<ActiveSlashTrigger | null>(null)
+  const [selectedCmdIdx, setSelectedCmdIdx] = useState(0)
+
   const listRef = useRef<HTMLDivElement>(null)
   const stickToBottomRef = useRef(true)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const searchReqIdRef = useRef(0)
+  const mentionListRef = useRef<HTMLDivElement>(null)
+  const mentionPointerRef = useRef<number | null>(null)
+  const cmdListRef = useRef<HTMLDivElement>(null)
+  const cmdPointerRef = useRef<number | null>(null)
+
+  // Load initial model / effort / slash-command catalog whenever session or agent changes
+  useEffect(() => {
+    let cancelled = false
+    void window.devterm.agentChat
+      .getCatalog({ sessionId, kind: selectedKind })
+      .then((cat) => {
+        if (cancelled) return
+        setCatalog(cat)
+        setSelectedModel(cat.model ?? '')
+        setSelectedEffort(cat.effort ?? '')
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId, selectedKind])
 
   // Hydrate existing chat state and subscribe to live events
   useEffect(() => {
@@ -413,11 +656,20 @@ export default function AgentChatPane({
       .then((st) => {
         if (!mounted || !st) return
         setChatState(st)
+        if (st.model !== undefined) setSelectedModel(st.model)
+        if (st.effort !== undefined) setSelectedEffort(st.effort)
       })
       .catch(() => undefined)
 
     const unsub = window.devterm.agentChat.onEvent(sessionId, (ev) => {
       setChatState((prev) => applyChatEvent(prev, ev))
+      if (ev.type === 'state') {
+        if (ev.state.model !== undefined) setSelectedModel(ev.state.model)
+        if (ev.state.effort !== undefined) setSelectedEffort(ev.state.effort)
+      }
+      if (ev.type === 'cleared') {
+        setLocalNotices([])
+      }
       if (mirrorToStore) {
         if (ev.type === 'tool_upsert') {
           setAgentTask(
@@ -438,6 +690,55 @@ export default function AgentChatPane({
     }
   }, [sessionId, mirrorToStore, selectedKind, setAgentTask])
 
+  // Merged live + catalog models, efforts, and slash commands
+  const availableModels: AgentChatModelOption[] = useMemo(() => {
+    if (chatState?.kind === selectedKind && chatState.availableModels?.length) {
+      return chatState.availableModels
+    }
+    return catalog?.models ?? []
+  }, [chatState?.kind, chatState?.availableModels, selectedKind, catalog?.models])
+
+  const availableEfforts: string[] = useMemo(() => {
+    if (chatState?.kind === selectedKind && chatState.availableEfforts?.length) {
+      return chatState.availableEfforts
+    }
+    return catalog?.efforts ?? ['low', 'medium', 'high']
+  }, [chatState?.kind, chatState?.availableEfforts, selectedKind, catalog?.efforts])
+
+  const availableCommands: AgentChatSlashCommand[] = useMemo(() => {
+    if (chatState?.kind === selectedKind && chatState.commands?.length) {
+      return chatState.commands
+    }
+    return catalog?.commands ?? []
+  }, [chatState?.kind, chatState?.commands, selectedKind, catalog?.commands])
+
+  const filteredCommands = useMemo(
+    () => (slashTrigger ? filterSlashCommands(availableCommands, slashTrigger.query) : []),
+    [availableCommands, slashTrigger]
+  )
+
+  useEffect(() => {
+    setSelectedCmdIdx(0)
+  }, [slashTrigger?.query])
+
+  // Keep keyboard-selected @file item scrolled into view (without fighting mouse hover).
+  useLayoutEffect(() => {
+    const pointerIdx = mentionPointerRef.current
+    mentionPointerRef.current = null
+    if (!atTrigger || !mentionListRef.current || pointerIdx === selectedFileIdx) return
+    const el = mentionListRef.current.querySelector<HTMLElement>(`[data-idx="${selectedFileIdx}"]`)
+    el?.scrollIntoView({ block: 'nearest' })
+  }, [atTrigger, selectedFileIdx, fileResults])
+
+  // Keep keyboard-selected /command item scrolled into view.
+  useLayoutEffect(() => {
+    const pointerIdx = cmdPointerRef.current
+    cmdPointerRef.current = null
+    if (!slashTrigger || !cmdListRef.current || pointerIdx === selectedCmdIdx) return
+    const el = cmdListRef.current.querySelector<HTMLElement>(`[data-idx="${selectedCmdIdx}"]`)
+    el?.scrollIntoView({ block: 'nearest' })
+  }, [slashTrigger, selectedCmdIdx, filteredCommands])
+
   // Mirror live cwd to main
   useEffect(() => {
     if (cwd) window.devterm.agent.setCwd(sessionId, cwd)
@@ -446,9 +747,7 @@ export default function AgentChatPane({
   // Subscribe to external File Explorer mention pushes
   useEffect(() => {
     return subscribeChatMentions(sessionId, (m) => {
-      setMentions((prev) =>
-        prev.some((x) => x.path === m.path) ? prev : [...prev, m]
-      )
+      setMentions((prev) => (prev.some((x) => x.path === m.path) ? prev : [...prev, m]))
       setDraft((prev) => {
         if (prev.includes(`@${m.path}`)) return prev
         const sep = prev.length > 0 && !/\s$/.test(prev) ? ' ' : ''
@@ -498,7 +797,7 @@ export default function AgentChatPane({
           sessionKind: isLocal ? 'local' : 'remote',
           cwd,
           query,
-          limit: 28,
+          limit: 36,
           forceRefresh
         })
         if (searchReqIdRef.current !== reqId) return
@@ -529,18 +828,24 @@ export default function AgentChatPane({
     return () => window.clearTimeout(timer)
   }, [atTrigger, fetchFiles])
 
+  const allMessages: AgentChatMessage[] = useMemo(() => {
+    const base = chatState?.messages ?? []
+    if (localNotices.length === 0) return base
+    return [...base, ...localNotices].sort((a, b) => a.createdAt - b.createdAt)
+  }, [chatState?.messages, localNotices])
+
   // Auto-scroll to bottom during streaming unless user scrolled up
   useEffect(() => {
     const el = listRef.current
     if (!el || !stickToBottomRef.current) return
     el.scrollTop = el.scrollHeight
-  }, [chatState?.messages, chatState?.pendingPermission])
+  }, [allMessages, chatState?.pendingPermission])
 
   const onTimelineScroll = () => {
     const el = listRef.current
     if (!el) return
     const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-    stickToBottomRef.current = gap < 60
+    stickToBottomRef.current = gap < 70
   }
 
   // Auto-size textarea cleanly
@@ -548,8 +853,33 @@ export default function AgentChatPane({
     const el = textareaRef.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = `${Math.min(180, Math.max(40, el.scrollHeight))}px`
+    el.style.height = `${Math.min(200, Math.max(40, el.scrollHeight))}px`
   }, [draft])
+
+  const pushNotice = useCallback((markdown: string) => {
+    setLocalNotices((prev) => [
+      ...prev,
+      {
+        id: `notice-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        role: 'system',
+        createdAt: Date.now(),
+        parts: [{ type: 'text', text: markdown }],
+        status: 'done'
+      }
+    ])
+    stickToBottomRef.current = true
+  }, [])
+
+  const syncTriggers = (value: string, cursor: number) => {
+    const nextAt = findActiveAtTrigger(value, cursor)
+    if (nextAt) {
+      setAtTrigger(nextAt)
+      setSlashTrigger(null)
+      return
+    }
+    setAtTrigger(null)
+    setSlashTrigger(findActiveSlashTrigger(value, cursor))
+  }
 
   const addMentionEntry = useCallback(
     (entry: { path: string; isDir?: boolean }, replaceTrigger?: ActiveAtTrigger | null) => {
@@ -580,13 +910,108 @@ export default function AgentChatPane({
     [draft]
   )
 
+  const handlePickSlashCommand = useCallback(
+    (cmd: AgentChatSlashCommand) => {
+      const immediateClient = new Set(['clear', 'cli', 'history', 'help', 'model', 'effort'])
+      if (immediateClient.has(cmd.name.toLowerCase()) && !cmd.argsHint) {
+        setDraft('')
+        setSlashTrigger(null)
+        void runClientSlash(cmd.name, '')
+        return
+      }
+      if (cmd.name.toLowerCase() === 'model' || cmd.name.toLowerCase() === 'effort') {
+        setDraft('')
+        setSlashTrigger(null)
+        setModelPickerOpen(true)
+        return
+      }
+      const trigger = slashTrigger ?? { start: 0, end: draft.length, query: '' }
+      const { nextText, nextCursor } = insertSlashCommand(draft, trigger, cmd.name)
+      setDraft(nextText)
+      setSlashTrigger(null)
+      requestAnimationFrame(() => {
+        const el = textareaRef.current
+        if (!el) return
+        el.focus()
+        el.setSelectionRange(nextCursor, nextCursor)
+      })
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [draft, slashTrigger]
+  )
+
+  const handleSelectModel = async (modelId: string) => {
+    setSelectedModel(modelId)
+    try {
+      const next = await window.devterm.agentChat.setModel(sessionId, modelId, selectedKind)
+      if (next) setChatState(next)
+      toast(modelId ? `Model set to ${modelId}` : 'Using agent default model')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not change model', 'err')
+    }
+  }
+
+  const handleSelectEffort = async (level: string) => {
+    setSelectedEffort(level)
+    try {
+      const next = await window.devterm.agentChat.setEffort(sessionId, level, selectedKind)
+      if (next) setChatState(next)
+      toast(level ? `Effort set to ${level}` : 'Using default effort')
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not change effort', 'err')
+    }
+  }
+
+  const runClientSlash = async (name: string, args: string): Promise<boolean> => {
+    const cmd = name.toLowerCase()
+    if (cmd === 'clear') {
+      handleClear()
+      return true
+    }
+    if (cmd === 'cli') {
+      onSwitchSurface('terminal')
+      return true
+    }
+    if (cmd === 'history') {
+      openAgentHistory(chatState?.historyId)
+      return true
+    }
+    if (cmd === 'model') {
+      if (args) await handleSelectModel(args)
+      else setModelPickerOpen(true)
+      return true
+    }
+    if (cmd === 'effort') {
+      if (args) await handleSelectEffort(args)
+      else setModelPickerOpen(true)
+      return true
+    }
+    if (cmd === 'compact') {
+      const res = await window.devterm.agentChat.compact(sessionId)
+      if (res.ok) {
+        pushNotice('Context compacted.')
+        return true
+      }
+      return false // Fall through and send `/compact` directly to the agent CLI.
+    }
+    if (cmd === 'help') {
+      const lines = availableCommands.map(
+        (c) => `- \`/${c.name}${c.argsHint ? ` ${c.argsHint}` : ''}\` — ${c.description}`
+      )
+      pushNotice(`**Commands for ${agentKindLabel(selectedKind)}**\n\n${lines.join('\n')}`)
+      return true
+    }
+    return false
+  }
+
   const handleDraftChange = (value: string, cursor: number) => {
     setDraft(value)
     setHistoryCursor(-1)
-    setAtTrigger(findActiveAtTrigger(value, cursor))
+    syncTriggers(value, cursor)
   }
 
   const handleOpenAtPicker = () => {
+    setModelPickerOpen(false)
     const el = textareaRef.current
     const cursor = el?.selectionStart ?? draft.length
     const before = draft.slice(0, cursor)
@@ -595,12 +1020,35 @@ export default function AgentChatPane({
     const next = `${before}${insert}${draft.slice(cursor)}`
     const nextCursor = cursor + insert.length
     setDraft(next)
+    setSlashTrigger(null)
     setAtTrigger({ start: nextCursor - 1, end: nextCursor, query: '' })
     void fetchFiles('', false)
     requestAnimationFrame(() => {
       el?.focus()
       el?.setSelectionRange(nextCursor, nextCursor)
     })
+  }
+
+  const handleOpenSlashPicker = () => {
+    setModelPickerOpen(false)
+    const el = textareaRef.current
+    setAtTrigger(null)
+    if (!draft.startsWith('/')) {
+      const next = draft.length > 0 ? `/${draft}` : '/'
+      setDraft(next)
+      setSlashTrigger({ start: 0, end: 1, query: '' })
+      requestAnimationFrame(() => {
+        el?.focus()
+        el?.setSelectionRange(1, 1)
+      })
+    } else {
+      const end = Math.max(1, draft.indexOf(' ') > 0 ? draft.indexOf(' ') : draft.length)
+      setSlashTrigger({ start: 0, end, query: draft.slice(1, end) })
+      requestAnimationFrame(() => {
+        el?.focus()
+        el?.setSelectionRange(end, end)
+      })
+    }
   }
 
   const handleKindChange = (next: AgentKind) => {
@@ -614,7 +1062,10 @@ export default function AgentChatPane({
 
   const handleExecModeChange = (next: AgentExecutionMode) => {
     if (next === 'remote-native' && selectedKind === 'devterm') {
-      toast('DevTerm Agent is bundled locally; pick Claude, Codex, OpenCode, Cursor, Pi, etc. to run directly on SSH.', 'err')
+      toast(
+        'DevTerm Agent is bundled locally; pick Claude, Codex, OpenCode, Cursor, Pi, etc. to run directly on SSH.',
+        'err'
+      )
       return
     }
     setExecMode(next)
@@ -628,7 +1079,16 @@ export default function AgentChatPane({
     const text = (overridePrompt ?? draft).trim()
     if (!text || running || hostClosed) return
 
-    // Merge chip mentions with any inline `@path/to/file` typed in the prompt
+    const submittedCmd = parseSubmittedSlashCommand(text)
+    if (submittedCmd) {
+      const handled = await runClientSlash(submittedCmd.name, submittedCmd.args)
+      if (handled) {
+        setDraft('')
+        setSlashTrigger(null)
+        return
+      }
+    }
+
     const inlinePaths = extractInlineMentions(text)
     const combined: AgentChatMention[] = [...mentions]
     for (const p of inlinePaths) {
@@ -642,6 +1102,8 @@ export default function AgentChatPane({
     setDraft('')
     setMentions([])
     setAtTrigger(null)
+    setSlashTrigger(null)
+    setModelPickerOpen(false)
     stickToBottomRef.current = true
 
     try {
@@ -654,6 +1116,9 @@ export default function AgentChatPane({
         prompt: text,
         mentions: combined,
         preferences: prefs,
+        model: selectedModel || undefined,
+        effort: toStandardEffort(selectedEffort),
+        reasoningEffort: selectedEffort || undefined,
         title: storeSession?.title,
         browserTools: prefs.browserTools !== false,
         inlineMentions: inlineFiles
@@ -669,18 +1134,64 @@ export default function AgentChatPane({
   }
 
   const handleClear = () => {
+    setLocalNotices([])
     window.devterm.agentChat.clear(sessionId)
   }
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Active /slash command popover navigation
+    if (slashTrigger && filteredCommands.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        cmdPointerRef.current = null
+        setSelectedCmdIdx((i) => (i + 1) % filteredCommands.length)
+        return
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        cmdPointerRef.current = null
+        setSelectedCmdIdx((i) => (i - 1 + filteredCommands.length) % filteredCommands.length)
+        return
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault()
+        const picked = filteredCommands[selectedCmdIdx] ?? filteredCommands[0]
+        if (picked) handlePickSlashCommand(picked)
+        return
+      }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        const exact = filteredCommands.find(
+          (c) => c.name.toLowerCase() === slashTrigger.query.toLowerCase()
+        )
+        const picked = exact ?? filteredCommands[selectedCmdIdx] ?? filteredCommands[0]
+        if (picked && !slashTrigger.query.includes(' ')) {
+          e.preventDefault()
+          handlePickSlashCommand(picked)
+          return
+        }
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setSlashTrigger(null)
+        return
+      }
+    } else if (slashTrigger && e.key === 'Escape') {
+      e.preventDefault()
+      setSlashTrigger(null)
+      return
+    }
+
+    // Active @file mention popover navigation
     if (atTrigger && fileResults.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
+        mentionPointerRef.current = null
         setSelectedFileIdx((i) => (i + 1) % fileResults.length)
         return
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault()
+        mentionPointerRef.current = null
         setSelectedFileIdx((i) => (i - 1 + fileResults.length) % fileResults.length)
         return
       }
@@ -728,8 +1239,6 @@ export default function AgentChatPane({
     }
   }
 
-  const messages: AgentChatMessage[] = chatState?.messages ?? []
-  const kindIcon = agentKindIcon(selectedKind)
   const label = agentKindLabel(selectedKind)
   const protoTag = protocolBadge(chatState?.protocol)
 
@@ -743,395 +1252,522 @@ export default function AgentChatPane({
       onDragLeave={() => setDragOver(false)}
       onDrop={handleDrop}
     >
-      {/* Top Bar */}
-      <div className={`agent-status agent-status--${hostClosed ? 'down' : running ? 'busy' : 'ok'}`}>
-        <span className="agent-dot" />
-        <div className="agent-chat-kind-wrap">
-          {kindIcon && <img className="agent-chat-kind-icon" src={kindIcon} alt="" />}
-          <select
-            className="agent-chat-kind-select"
-            aria-label="Select agent backend"
+      {/* Minimal T3 Code-style Header */}
+      <header className="agent-chat-header">
+        <div className="agent-chat-header-left">
+          <span
+            className={`agent-chat-status-dot${hostClosed ? ' is-down' : running ? ' is-busy' : ' is-ok'}`}
+            title={hostClosed ? 'Disconnected' : running ? 'Working' : 'Ready'}
+          />
+          <AgentKindDropdown
             value={selectedKind}
             disabled={running}
-            onChange={(e) => handleKindChange(e.target.value as AgentKind)}
-          >
-            {AGENT_KIND_MENU.map((group) => (
-              <optgroup key={group.group} label={group.group}>
-                {group.kinds.map((k) => (
-                  <option key={k} value={k}>
-                    {agentKindLabel(k)}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
+            onChange={handleKindChange}
+          />
+          {!isLocal && selectedKind !== 'devterm' && (
+            <div className="agent-chat-mode-seg" role="group" aria-label="Remote execution mode">
+              <button
+                type="button"
+                className={`agent-chat-seg-btn${execMode === 'remote-native' ? ' active' : ''}`}
+                disabled={running}
+                title="Run this agent CLI directly on the remote host over SSH (direct remote files, zero MCP noise)"
+                onClick={() => handleExecModeChange('remote-native')}
+              >
+                SSH Direct
+              </button>
+              <button
+                type="button"
+                className={`agent-chat-seg-btn${execMode === 'local-bridge' ? ' active' : ''}`}
+                disabled={running}
+                title="Run locally with DevTerm MCP bridge and automatic SFTP @file context"
+                onClick={() => handleExecModeChange('local-bridge')}
+              >
+                Local MCP
+              </button>
+            </div>
+          )}
+          {protoTag && (
+            <span
+              className="agent-chat-proto-badge"
+              title={`Structured backend protocol: ${chatState?.protocol}`}
+            >
+              {protoTag}
+            </span>
+          )}
         </div>
 
-        {!isLocal && selectedKind !== 'devterm' && (
-          <div className="agent-chat-mode-seg" role="group" aria-label="Remote execution mode">
-            <button
-              type="button"
-              className={`agent-chat-seg-btn${execMode === 'remote-native' ? ' active' : ''}`}
-              disabled={running}
-              title="Run this agent CLI directly on the remote host over SSH (direct remote files, no MCP bridge)"
-              onClick={() => handleExecModeChange('remote-native')}
-            >
-              SSH Direct
-            </button>
-            <button
-              type="button"
-              className={`agent-chat-seg-btn${execMode === 'local-bridge' ? ' active' : ''}`}
-              disabled={running}
-              title="Run locally with DevTerm MCP bridge + automatic SFTP @file context"
-              onClick={() => handleExecModeChange('local-bridge')}
-            >
-              Local MCP
-            </button>
-          </div>
-        )}
-
-        {protoTag && (
-          <span className="agent-chat-proto-badge" title={`Structured backend protocol: ${chatState?.protocol}`}>
-            {protoTag}
-          </span>
-        )}
-
-        <div className="agent-status-toolbar">
+        <div className="agent-chat-header-right">
           <div className="agent-chat-mode-seg" role="group" aria-label="Agent surface">
             <button
               type="button"
               className="agent-chat-seg-btn active"
-              title="Structured Chat pane with @file mentions"
+              title="Structured Chat pane with @file mentions and slash commands"
             >
               Chat
             </button>
             <button
               type="button"
               className="agent-chat-seg-btn"
-              title="Switch to interactive terminal TUI (for /login or raw CLI)"
+              title="Switch to interactive terminal TUI"
               onClick={() => onSwitchSurface('terminal')}
             >
               <TerminalIcon size={11} />
               <span>CLI</span>
             </button>
           </div>
+
           {mirrorToStore && (
             <button
               type="button"
-              className="agent-restart"
-              title="Open Agent History"
+              className="agent-chat-hdr-btn"
+              title="Agent History"
+              aria-label="Open Agent History"
               onClick={() => openAgentHistory(chatState?.historyId)}
             >
-              History
+              <History size={14} />
             </button>
           )}
           <button
             type="button"
-            className="agent-restart"
-            title="Start a fresh chat thread"
-            disabled={running || messages.length === 0}
+            className="agent-chat-hdr-btn"
+            title="New chat thread (/clear)"
+            aria-label="Start a fresh chat thread"
+            disabled={running || allMessages.length === 0}
             onClick={handleClear}
           >
-            <Trash2 size={11} />
+            <SquarePen size={14} />
           </button>
           {toolbar}
         </div>
-      </div>
+      </header>
 
-      {/* Workspace context strip */}
-      <div className="agent-chat-ctx-bar">
-        <span className="agent-chat-ctx-cwd" title={indexedCwd || cwd || 'Active directory'}>
-          <Folder size={12} />
-          <span>{formatShortCwd(indexedCwd || cwd)}</span>
-        </span>
-        <span className="agent-chat-ctx-sep">·</span>
-        <span className="agent-chat-ctx-files" title="Indexed workspace files available via @">
-          {filesLoading && totalIndexed === 0
-            ? 'Indexing files…'
-            : `${totalIndexed.toLocaleString()} files`}
-        </span>
-        <button
-          type="button"
-          className="agent-chat-ctx-refresh"
-          title="Refresh workspace file index"
-          onClick={() => void fetchFiles(atTrigger?.query ?? '', true)}
-        >
-          <RefreshCw size={11} className={filesLoading ? 'agent-chat-spin' : ''} />
-        </button>
-        {!isLocal && execMode === 'local-bridge' && (
-          <span className="agent-chat-ctx-note" title="Mentioned files are read over SFTP and attached automatically">
-            @files auto-read via SFTP
-          </span>
-        )}
-      </div>
-
-      {/* Message timeline */}
+      {/* Spacious Centered Timeline */}
       <div className="agent-chat-messages" ref={listRef} onScroll={onTimelineScroll}>
-        {messages.length === 0 ? (
-          <div className="agent-chat-empty">
-            <div className="agent-chat-empty-badge">
-              <Sparkles size={16} />
-              <span>{label}</span>
-            </div>
-            <h3>Chat directly with {label}</h3>
-            <p>
-              Type <code>@</code> to reference any file or folder in{' '}
-              <code>{formatShortCwd(indexedCwd || cwd)}</code>.
-              {!isLocal && execMode === 'remote-native'
-                ? ' Runs directly over SSH with native remote file access — no MCP bridge and zero shell history noise.'
-                : !isLocal
-                  ? ' Mentioned remote files are read cleanly over SFTP and passed straight to the agent.'
-                  : ' Your agent runs directly in this folder with native file access.'}
-            </p>
-            <div className="agent-chat-starters">
-              {[
-                'Summarize this project structure and key entry points',
-                'Check git status and review uncommitted changes',
-                'Find potential bugs or edge cases in recent files'
-              ].map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  className="agent-chat-starter"
-                  disabled={hostClosed}
-                  onClick={() => void handleSend(s)}
-                >
-                  {s}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : (
-          messages.map((msg) => (
-            <div key={msg.id} className={`agent-chat-msg agent-chat-msg--${msg.role}`}>
-              <div className="agent-chat-msg-meta">
-                <span className="agent-chat-msg-author">
-                  {msg.role === 'user' ? 'You' : agentKindLabel(msg.kind ?? selectedKind)}
-                </span>
-                {msg.status === 'streaming' && (
-                  <span className="agent-chat-msg-live">
-                    <Loader2 size={11} className="agent-chat-spin" />
-                    working…
-                  </span>
-                )}
-                {msg.status === 'aborted' && (
-                  <span className="agent-chat-msg-tag">stopped</span>
+        <div className="agent-chat-column">
+          {allMessages.length === 0 ? (
+            <div className="agent-chat-empty">
+              <div className="agent-chat-empty-icon">
+                {agentKindIcon(selectedKind) ? (
+                  <img src={agentKindIcon(selectedKind)} alt="" />
+                ) : (
+                  <Sparkles size={20} />
                 )}
               </div>
+              <h3>{label}</h3>
+              <p>
+                Ask anything in <code>{formatShortCwd(indexedCwd || cwd)}</code> — type{' '}
+                <code>@</code> for files or <code>/</code> for commands.
+              </p>
+              <div className="agent-chat-starters">
+                {[
+                  'Summarize this project structure and key entry points',
+                  'Check git status and review uncommitted changes',
+                  'Find potential bugs or edge cases in recent files'
+                ].map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    className="agent-chat-starter"
+                    disabled={hostClosed}
+                    onClick={() => void handleSend(s)}
+                  >
+                    <span>{s}</span>
+                    <ArrowUp size={13} className="agent-chat-starter-arrow" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            allMessages.map((msg) => {
+              if (msg.role === 'system') {
+                return (
+                  <div key={msg.id} className="agent-chat-notice">
+                    {msg.parts.map((part, idx) =>
+                      part.type === 'text' ? <MarkdownBlock key={idx} text={part.text} /> : null
+                    )}
+                  </div>
+                )
+              }
 
-              {msg.mentions && msg.mentions.length > 0 && (
-                <div className="agent-chat-msg-mentions">
-                  {msg.mentions.map((m) => (
+              if (msg.role === 'user') {
+                return (
+                  <div key={msg.id} className="agent-chat-user-row">
+                    <div className="agent-chat-user-bubble">
+                      {msg.mentions && msg.mentions.length > 0 && (
+                        <div className="agent-chat-msg-mentions">
+                          {msg.mentions.map((m) => (
+                            <button
+                              key={m.path}
+                              type="button"
+                              className="agent-chat-chip is-static"
+                              title={`Copy path: ${m.path}`}
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(m.path)
+                                toast(`Copied ${m.path}`)
+                              }}
+                            >
+                              {m.isDir ? <Folder size={10} /> : <FileCode2 size={10} />}
+                              <span>@{m.path}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {msg.parts.map((part, idx) =>
+                        part.type === 'text' ? (
+                          <div key={idx} className="agent-chat-user-text">
+                            {part.text}
+                          </div>
+                        ) : null
+                      )}
+                    </div>
+                  </div>
+                )
+              }
+
+              const grouped = groupMessageParts(msg.parts)
+              const mIcon = agentKindIcon(msg.kind ?? selectedKind)
+              return (
+                <div key={msg.id} className="agent-chat-assistant-row">
+                  <div className="agent-chat-assistant-head">
+                    {mIcon && <img className="agent-chat-assistant-icon" src={mIcon} alt="" />}
+                    <span className="agent-chat-assistant-author">
+                      {agentKindLabel(msg.kind ?? selectedKind)}
+                    </span>
+                    {msg.model && <span className="agent-chat-assistant-model">{msg.model}</span>}
+                    {msg.status === 'streaming' && (
+                      <span className="agent-chat-msg-live">
+                        <Loader2 size={11} className="agent-chat-spin" />
+                      </span>
+                    )}
+                    {msg.status === 'aborted' && (
+                      <span className="agent-chat-msg-tag">stopped</span>
+                    )}
+                  </div>
+
+                  <div className="agent-chat-msg-parts">
+                    {msg.parts.length === 0 && msg.status === 'streaming' && (
+                      <div className="agent-chat-waiting">
+                        <Loader2 size={12} className="agent-chat-spin" />
+                        <span>Thinking…</span>
+                      </div>
+                    )}
+                    {grouped.map((item) => {
+                      if (item.kind === 'tool-group') {
+                        return (
+                          <WorkLogGroup
+                            key={`wg-${item.startIndex}`}
+                            tools={item.tools}
+                          />
+                        )
+                      }
+                      const part = item.part
+                      const idx = item.index
+                      if (part.type === 'text') {
+                        return <MarkdownBlock key={idx} text={part.text} />
+                      }
+                      if (part.type === 'thinking') {
+                        return <ThinkingBlock key={idx} text={part.text} done={part.done} />
+                      }
+                      if (part.type === 'error') {
+                        return (
+                          <div key={idx} className="agent-chat-error-card">
+                            <div className="agent-chat-error-text">{part.message}</div>
+                            <div className="agent-chat-error-actions">
+                              {!isLocal && execMode === 'remote-native' && (
+                                <button
+                                  type="button"
+                                  className="agent-chat-error-btn"
+                                  onClick={() => handleExecModeChange('local-bridge')}
+                                >
+                                  Switch to Local MCP Bridge
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="agent-chat-error-btn"
+                                onClick={() => onSwitchSurface('terminal')}
+                              >
+                                Open in CLI Terminal
+                              </button>
+                            </div>
+                          </div>
+                        )
+                      }
+                      return null
+                    })}
+                  </div>
+                </div>
+              )
+            })
+          )}
+
+          {chatState?.pendingPermission && (
+            <PermissionCard
+              req={chatState.pendingPermission}
+              onReply={(optionId) =>
+                window.devterm.agentChat.replyPermission(
+                  sessionId,
+                  chatState.pendingPermission!.requestId,
+                  optionId
+                )
+              }
+            />
+          )}
+        </div>
+      </div>
+
+      {/* Floating T3 Code-style Composer Surface */}
+      <div className="agent-chat-composer-outer">
+        <div className="agent-chat-composer-shell">
+          {/* `/` Slash Command Popover */}
+          {slashTrigger && (
+            <div
+              className="agent-chat-mention-pop"
+              role="listbox"
+              aria-label="Slash commands"
+            >
+              <div className="agent-chat-mention-head">
+                <span>Commands for {label}</span>
+                <span className="agent-chat-mention-hint">↑↓ · Enter / Tab · Esc</span>
+              </div>
+              {filteredCommands.length === 0 ? (
+                <div className="agent-chat-mention-empty">
+                  No matching commands for “/{slashTrigger.query}”
+                </div>
+              ) : (
+                <div className="agent-chat-mention-list" ref={cmdListRef}>
+                  {filteredCommands.map((cmd, idx) => (
                     <button
-                      key={m.path}
+                      key={`${cmd.source}:${cmd.name}`}
                       type="button"
-                      className="agent-chat-chip is-static"
-                      title={`Copy path: ${m.path}`}
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(m.path)
-                        toast(`Copied ${m.path}`)
+                      role="option"
+                      data-idx={idx}
+                      aria-selected={idx === selectedCmdIdx}
+                      className={`agent-chat-mention-item agent-chat-cmd-item${idx === selectedCmdIdx ? ' is-selected' : ''}`}
+                      onMouseEnter={() => {
+                        cmdPointerRef.current = idx
+                        setSelectedCmdIdx(idx)
+                      }}
+                      onMouseDown={(e) => {
+                        e.preventDefault()
+                        handlePickSlashCommand(cmd)
                       }}
                     >
-                      {m.isDir ? <Folder size={11} /> : <FileCode2 size={11} />}
-                      <span>@{m.path}</span>
+                      <span className="agent-chat-mention-icon">
+                        <Slash size={12} />
+                      </span>
+                      <span className="agent-chat-cmd-name">
+                        /{cmd.name}
+                        {cmd.argsHint && (
+                          <span className="agent-chat-cmd-args">{cmd.argsHint}</span>
+                        )}
+                      </span>
+                      <span className="agent-chat-cmd-desc">{cmd.description}</span>
+                      <span className={`agent-chat-cmd-badge is-${cmd.source}`}>
+                        {cmd.source === 'builtin'
+                          ? 'Built-in'
+                          : cmd.source === 'skill'
+                            ? 'Skill'
+                            : 'Agent'}
+                      </span>
                     </button>
                   ))}
                 </div>
               )}
-
-              <div className="agent-chat-msg-parts">
-                {msg.parts.length === 0 && msg.status === 'streaming' && (
-                  <div className="agent-chat-waiting">
-                    <Loader2 size={13} className="agent-chat-spin" />
-                    <span>Waiting for {agentKindLabel(msg.kind ?? selectedKind)}…</span>
-                  </div>
-                )}
-                {msg.parts.map((part, idx) => {
-                  if (part.type === 'text') {
-                    return msg.role === 'user' ? (
-                      <div key={idx} className="agent-chat-user-text">
-                        {part.text}
-                      </div>
-                    ) : (
-                      <MarkdownBlock key={idx} text={part.text} />
-                    )
-                  }
-                  if (part.type === 'thinking') {
-                    return <ThinkingBlock key={idx} text={part.text} done={part.done} />
-                  }
-                  if (part.type === 'tool') {
-                    return <ToolCallCard key={part.callId} part={part} />
-                  }
-                  if (part.type === 'error') {
-                    return (
-                      <div key={idx} className="agent-chat-error-card">
-                        <div className="agent-chat-error-text">{part.message}</div>
-                        <div className="agent-chat-error-actions">
-                          {!isLocal && execMode === 'remote-native' && (
-                            <button
-                              type="button"
-                              className="agent-chat-error-btn"
-                              onClick={() => handleExecModeChange('local-bridge')}
-                            >
-                              Switch to Local MCP Bridge
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="agent-chat-error-btn"
-                            onClick={() => onSwitchSurface('terminal')}
-                          >
-                            Open in CLI Terminal
-                          </button>
-                        </div>
-                      </div>
-                    )
-                  }
-                  return null
-                })}
-              </div>
             </div>
-          ))
-        )}
+          )}
 
-        {chatState?.pendingPermission && (
-          <PermissionCard
-            req={chatState.pendingPermission}
-            onReply={(optionId) =>
-              window.devterm.agentChat.replyPermission(
-                sessionId,
-                chatState.pendingPermission!.requestId,
-                optionId
-              )
-            }
-          />
-        )}
-      </div>
-
-      {/* Composer + @file autocomplete popover */}
-      <div className="agent-chat-composer-wrap">
-        {atTrigger && (
-          <div className="agent-chat-mention-pop" role="listbox" aria-label="Workspace files">
-            <div className="agent-chat-mention-head">
-              <span>
-                Files in <code>{formatShortCwd(indexedCwd || cwd)}</code>
-              </span>
-              <span className="agent-chat-mention-hint">↑↓ · Enter / Tab · Esc</span>
-            </div>
-            {fileResults.length === 0 ? (
-              <div className="agent-chat-mention-empty">
-                {filesLoading ? 'Searching workspace…' : `No matching files for "${atTrigger.query}"`}
+          {/* `@` Workspace File Popover */}
+          {atTrigger && (
+            <div className="agent-chat-mention-pop" role="listbox" aria-label="Workspace files">
+              <div className="agent-chat-mention-head">
+                <span>
+                  Files in <code>{formatShortCwd(indexedCwd || cwd)}</code>
+                </span>
+                <span className="agent-chat-mention-hint">↑↓ · Enter / Tab · Esc</span>
               </div>
-            ) : (
-              <div className="agent-chat-mention-list">
-                {fileResults.map((entry, idx) => (
-                  <button
-                    key={`${entry.isDir ? 'd' : 'f'}:${entry.path}`}
-                    type="button"
-                    role="option"
-                    aria-selected={idx === selectedFileIdx}
-                    className={`agent-chat-mention-item${idx === selectedFileIdx ? ' is-selected' : ''}`}
-                    onMouseEnter={() => setSelectedFileIdx(idx)}
-                    onMouseDown={(e) => {
-                      e.preventDefault()
-                      addMentionEntry(entry, atTrigger)
-                    }}
-                  >
-                    <span className="agent-chat-mention-icon">
-                      {entry.isDir ? <Folder size={13} /> : <FileCode2 size={13} />}
-                    </span>
-                    <span className="agent-chat-mention-name">{entry.name}</span>
-                    {entry.dir && <span className="agent-chat-mention-dir">{entry.dir}</span>}
-                  </button>
+              {fileResults.length === 0 ? (
+                <div className="agent-chat-mention-empty">
+                  {filesLoading
+                    ? 'Searching workspace…'
+                    : `No matching files for “${atTrigger.query}”`}
+                </div>
+              ) : (
+                <div className="agent-chat-mention-list" ref={mentionListRef}>
+                  {fileResults.map((entry, idx) => (
+                    <button
+                      key={`${entry.isDir ? 'd' : 'f'}:${entry.path}`}
+                      type="button"
+                      role="option"
+                      data-idx={idx}
+                      aria-selected={idx === selectedFileIdx}
+                      className={`agent-chat-mention-item${idx === selectedFileIdx ? ' is-selected' : ''}`}
+                      onMouseEnter={() => {
+                        mentionPointerRef.current = idx
+                        setSelectedFileIdx(idx)
+                      }}
+                      onMouseDown={(e) => {
+                        e.preventDefault()
+                        addMentionEntry(entry, atTrigger)
+                      }}
+                    >
+                      <span className="agent-chat-mention-icon">
+                        {entry.isDir ? <Folder size={13} /> : <FileCode2 size={13} />}
+                      </span>
+                      <span className="agent-chat-mention-name">{entry.name}</span>
+                      {entry.dir && <span className="agent-chat-mention-dir">{entry.dir}</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Floating rounded-2xl card */}
+          <div className="agent-chat-composer-card">
+            {mentions.length > 0 && (
+              <div className="agent-chat-chips-row">
+                {mentions.map((m) => (
+                  <span key={m.path} className="agent-chat-chip">
+                    {m.isDir ? <Folder size={10} /> : <FileCode2 size={10} />}
+                    <span title={m.path}>@{m.path}</span>
+                    <button
+                      type="button"
+                      className="agent-chat-chip-x"
+                      aria-label={`Remove ${m.path}`}
+                      onClick={() => setMentions((prev) => prev.filter((x) => x.path !== m.path))}
+                    >
+                      <X size={10} />
+                    </button>
+                  </span>
                 ))}
               </div>
             )}
-          </div>
-        )}
 
-        {mentions.length > 0 && (
-          <div className="agent-chat-chips-row">
-            {mentions.map((m) => (
-              <span key={m.path} className="agent-chat-chip">
-                {m.isDir ? <Folder size={11} /> : <FileCode2 size={11} />}
-                <span title={m.path}>@{m.path}</span>
+            <textarea
+              ref={textareaRef}
+              className="agent-chat-textarea"
+              rows={1}
+              disabled={hostClosed}
+              placeholder={
+                hostClosed
+                  ? 'Host disconnected…'
+                  : `Ask ${label}…  @ files  / commands`
+              }
+              value={draft}
+              onChange={(e) => handleDraftChange(e.target.value, e.target.selectionStart)}
+              onClick={(e) => {
+                const target = e.currentTarget
+                syncTriggers(target.value, target.selectionStart)
+              }}
+              onKeyDown={handleComposerKeyDown}
+            />
+
+            <div className="agent-chat-controls-bar">
+              <div className="agent-chat-controls-left">
+                <ChatModelPicker
+                  open={modelPickerOpen}
+                  onOpenChange={setModelPickerOpen}
+                  models={availableModels}
+                  efforts={availableEfforts}
+                  selectedModel={selectedModel || undefined}
+                  selectedEffort={selectedEffort || undefined}
+                  onSelectModel={(m) => void handleSelectModel(m)}
+                  onSelectEffort={(e) => void handleSelectEffort(e)}
+                  disabled={hostClosed}
+                />
                 <button
                   type="button"
-                  className="agent-chat-chip-x"
-                  aria-label={`Remove ${m.path}`}
-                  onClick={() => setMentions((prev) => prev.filter((x) => x.path !== m.path))}
+                  className={`agent-chat-icon-btn${slashTrigger ? ' is-active' : ''}`}
+                  title="Commands (/)"
+                  disabled={hostClosed}
+                  onClick={handleOpenSlashPicker}
                 >
-                  <X size={10} />
+                  <Slash size={13} />
                 </button>
-              </span>
-            ))}
-          </div>
-        )}
+                <button
+                  type="button"
+                  className={`agent-chat-icon-btn${atTrigger ? ' is-active' : ''}`}
+                  title="Mention a workspace file (@)"
+                  disabled={hostClosed}
+                  onClick={handleOpenAtPicker}
+                >
+                  <AtSign size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={`agent-chat-icon-btn${inlineFiles ? ' is-active' : ''}`}
+                  title={
+                    inlineFiles
+                      ? 'Inline file contents ON'
+                      : 'Inline file contents OFF (auto-inlines via SFTP in Local MCP mode)'
+                  }
+                  onClick={() => setInlineFiles((v) => !v)}
+                >
+                  <Paperclip size={13} />
+                </button>
+              </div>
 
-        <div className="agent-chat-input-box">
-          <textarea
-            ref={textareaRef}
-            className="agent-chat-textarea"
-            rows={1}
-            disabled={hostClosed}
-            placeholder={
-              hostClosed
-                ? 'Host disconnected…'
-                : `Ask ${label}… type @ to mention files (Enter to send, Shift+Enter for newline)`
-            }
-            value={draft}
-            onChange={(e) => handleDraftChange(e.target.value, e.target.selectionStart)}
-            onClick={(e) => {
-              const target = e.currentTarget
-              setAtTrigger(findActiveAtTrigger(target.value, target.selectionStart))
-            }}
-            onKeyDown={handleComposerKeyDown}
-          />
-          <div className="agent-chat-input-actions">
-            <div className="agent-chat-input-left">
+              <div className="agent-chat-controls-right">
+                {running ? (
+                  <button
+                    type="button"
+                    className="agent-chat-send-circle is-stop"
+                    title="Stop generation"
+                    aria-label="Stop generation"
+                    onClick={handleStop}
+                  >
+                    <Square size={11} fill="currentColor" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="agent-chat-send-circle"
+                    disabled={!draft.trim() || hostClosed}
+                    title="Send message (Enter)"
+                    aria-label="Send message"
+                    onClick={() => void handleSend()}
+                  >
+                    <ArrowUp size={15} strokeWidth={2.2} />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* T3 Code-style Context Strip below the floating card */}
+          <div className="agent-chat-context-strip">
+            <div className="agent-chat-context-left">
+              <span
+                className="agent-chat-ctx-cwd"
+                title={indexedCwd || cwd || 'Active directory'}
+              >
+                <Folder size={11} />
+                <span>{formatShortCwd(indexedCwd || cwd)}</span>
+              </span>
+              <span className="agent-chat-ctx-sep">·</span>
+              <span className="agent-chat-ctx-files">
+                {filesLoading && totalIndexed === 0
+                  ? 'Indexing…'
+                  : `${totalIndexed.toLocaleString()} files`}
+              </span>
               <button
                 type="button"
-                className="agent-chat-icon-btn"
-                title="Mention a workspace file (@)"
-                disabled={hostClosed}
-                onClick={handleOpenAtPicker}
+                className="agent-chat-ctx-refresh"
+                title="Refresh workspace file index"
+                onClick={() => void fetchFiles(atTrigger?.query ?? '', true)}
               >
-                <AtSign size={14} />
-              </button>
-              <button
-                type="button"
-                className={`agent-chat-icon-btn${inlineFiles ? ' is-active' : ''}`}
-                title={
-                  inlineFiles
-                    ? 'Inline mode ON: @mentioned file contents will be attached directly in the prompt'
-                    : 'Inline mode OFF: pass @file path references (auto-inlines via SFTP in Local MCP mode)'
-                }
-                onClick={() => setInlineFiles((v) => !v)}
-              >
-                <Paperclip size={13} />
+                <RefreshCw size={10} className={filesLoading ? 'agent-chat-spin' : ''} />
               </button>
             </div>
-            {running ? (
-              <button
-                type="button"
-                className="agent-chat-send-btn is-stop"
-                title="Stop current turn"
-                onClick={handleStop}
-              >
-                <Square size={12} />
-                <span>Stop</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="agent-chat-send-btn"
-                disabled={!draft.trim() || hostClosed}
-                title="Send message (Enter)"
-                onClick={() => void handleSend()}
-              >
-                <Send size={13} />
-              </button>
-            )}
+            <div className="agent-chat-context-right">
+              {!isLocal && execMode === 'local-bridge' && (
+                <span className="agent-chat-ctx-badge">SFTP @files</span>
+              )}
+              {!isLocal && execMode === 'remote-native' && (
+                <span className="agent-chat-ctx-badge">Remote shell</span>
+              )}
+            </div>
           </div>
         </div>
       </div>

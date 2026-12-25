@@ -1,5 +1,10 @@
 import { randomUUID } from 'crypto'
-import type { AgentChatPermissionOption, AgentChatToolStatus } from '@shared/types'
+import type {
+  AgentChatModelOption,
+  AgentChatPermissionOption,
+  AgentChatSlashCommand,
+  AgentChatToolStatus
+} from '@shared/types'
 import { createLineSplitter, type ChatProcessHandle } from './transport'
 
 export interface PiRpcCallbacks {
@@ -196,6 +201,97 @@ export class PiRpcClient {
   async newSession(): Promise<void> {
     if (!this.alive) return
     await this.request({ type: 'new_session' }, 8000)
+  }
+
+  async getState(): Promise<{ model?: string; provider?: string; thinkingLevel?: string }> {
+    if (!this.alive) return {}
+    const data = asObj(await this.request({ type: 'get_state' }, 5000))
+    const modelObj = asObj(data?.model)
+    const provider = asStr(modelObj?.provider)
+    const modelId = asStr(modelObj?.id)
+    const model = provider && modelId ? `${provider}/${modelId}` : modelId
+    return {
+      model,
+      provider,
+      thinkingLevel: asStr(data?.thinkingLevel)
+    }
+  }
+
+  async getAvailableModels(): Promise<AgentChatModelOption[]> {
+    if (!this.alive) return []
+    const data = asObj(await this.request({ type: 'get_available_models' }, 6000))
+    const list = Array.isArray(data?.models) ? data.models : []
+    const out: AgentChatModelOption[] = []
+    for (const raw of list) {
+      const m = asObj(raw)
+      const modelId = asStr(m?.id)?.trim()
+      if (!modelId) continue
+      const provider = asStr(m?.provider)?.trim() || undefined
+      out.push({
+        id: provider ? `${provider}/${modelId}` : modelId,
+        label: asStr(m?.name)?.trim() || modelId,
+        provider,
+        group: provider
+      })
+    }
+    return out
+  }
+
+  async getAvailableThinkingLevels(): Promise<string[]> {
+    if (!this.alive) return []
+    const data = asObj(await this.request({ type: 'get_available_thinking_levels' }, 5000))
+    if (!Array.isArray(data?.levels)) return []
+    return data.levels.filter((l): l is string => typeof l === 'string' && l.trim().length > 0)
+  }
+
+  async getCommands(): Promise<AgentChatSlashCommand[]> {
+    if (!this.alive) return []
+    const data = asObj(await this.request({ type: 'get_commands' }, 5000))
+    const list = Array.isArray(data?.commands) ? data.commands : []
+    const out: AgentChatSlashCommand[] = []
+    for (const raw of list) {
+      const c = asObj(raw)
+      const name = asStr(c?.name)?.trim().replace(/^\/+/, '')
+      if (!name) continue
+      const sourceRaw = asStr(c?.source)
+      out.push({
+        name,
+        description: asStr(c?.description)?.trim() || (sourceRaw === 'skill' ? 'Skill' : 'Agent command'),
+        source: sourceRaw === 'skill' ? 'skill' : 'agent'
+      })
+    }
+    return out
+  }
+
+  async setModel(provider: string, modelId: string): Promise<boolean> {
+    if (!this.alive || !provider.trim() || !modelId.trim()) return false
+    try {
+      await this.request({ type: 'set_model', provider: provider.trim(), modelId: modelId.trim() }, 5000)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async setThinkingLevel(level: string): Promise<boolean> {
+    if (!this.alive || !level.trim()) return false
+    try {
+      await this.request({ type: 'set_thinking_level', level: level.trim() }, 5000)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async compact(customInstructions?: string): Promise<void> {
+    if (!this.alive) throw new Error('Agent session is not running')
+    await this.request(
+      {
+        type: 'compact',
+        ...(customInstructions?.trim() ? { customInstructions: customInstructions.trim() } : {})
+      },
+      30_000
+    )
   }
 
   respondPermission(requestId: string, optionId: string): void {

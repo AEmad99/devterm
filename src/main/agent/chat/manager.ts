@@ -2,13 +2,16 @@ import { randomUUID } from 'crypto'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
 import type {
+  AgentChatCatalog,
   AgentChatEvent,
   AgentChatMention,
   AgentChatMessage,
+  AgentChatModelOption,
   AgentChatPart,
   AgentChatPermissionRequest,
   AgentChatProtocol,
   AgentChatSendOpts,
+  AgentChatSlashCommand,
   AgentChatState,
   AgentChatToolStatus,
   AgentExecutionMode,
@@ -25,6 +28,7 @@ import {
   buildAgentsMd,
   deriveAgentSessionId,
   deriveLocalAgentSessionId,
+  getBuiltinAgentCapabilities,
   prepareAgentLaunch,
   prepareBuiltinAgentLaunch,
   resolveLocalSpawnCwd,
@@ -51,7 +55,16 @@ import { resolveAgentWorkspaceDir } from '../workspace-dirs'
 import { LocalHostBackend, SshHostBackend, localContext as buildLocalContext } from '../host-backend'
 import { formatPromptWithMentions, readMentionedFiles } from '../workspace-files'
 import { PiRpcClient } from './pi-rpc'
-import { AcpClient } from './acp-client'
+import { AcpClient, type AcpCatalogUpdate } from './acp-client'
+import {
+  buildInitialCatalog,
+  getDefaultCommands,
+  getDefaultEfforts,
+  getDefaultModels,
+  mergeCommands,
+  mergeModels,
+  toAgentEffort
+} from './catalog'
 import { StreamJsonTurnParser } from './stream-json'
 import {
   buildRemoteChatShellCommand,
@@ -84,6 +97,11 @@ interface ChatRuntime {
   error?: string
   nativeSessionId?: string
   historyId?: string
+  model?: string
+  effort?: string
+  availableModels?: AgentChatModelOption[]
+  availableEfforts?: string[]
+  commands?: AgentChatSlashCommand[]
 
   // Persistent protocol handles
   piRpc?: PiRpcClient
@@ -257,6 +275,7 @@ function buildStreamJsonArgs(opts: {
 
     case 'antigravity': {
       const args = ['-p', prompt]
+      if (model?.trim()) args.push('--model', model.trim())
       const eff = antigravityEffort(effort)
       if (eff) args.push('--effort', eff)
       if (nativeSessionId) args.push('--continue')
@@ -281,6 +300,8 @@ function buildStreamJsonArgs(opts: {
 export class AgentChatManager {
   private runtimes = new Map<string, ChatRuntime>()
   private cwds = new Map<string, string>()
+  private selectedModels = new Map<string, string>()
+  private selectedEfforts = new Map<string, string>()
 
   constructor(private deps: AgentChatManagerDeps) {}
 
@@ -301,6 +322,133 @@ export class AgentChatManager {
     return this.snapshot(rt)
   }
 
+  async getCatalog(sessionId: string, kind: AgentKind): Promise<AgentChatCatalog> {
+    const rt = this.runtimes.get(sessionId)
+    let builtinCaps: Awaited<ReturnType<typeof getBuiltinAgentCapabilities>> | undefined
+    if (kind === 'devterm' || kind === 'pi') {
+      builtinCaps = await getBuiltinAgentCapabilities(false).catch(() => undefined)
+    }
+    const base = buildInitialCatalog(kind, builtinCaps)
+    const sameKind = rt && rt.kind === kind
+    const models = sameKind ? mergeModels(rt.availableModels, base.models) : base.models
+    const efforts =
+      sameKind && rt.availableEfforts?.length ? rt.availableEfforts : base.efforts
+    const commands = sameKind ? mergeCommands(rt.commands, getDefaultCommands(kind)) : base.commands
+    return {
+      kind,
+      model: (sameKind ? rt.model : undefined) ?? this.selectedModels.get(sessionId),
+      effort: (sameKind ? rt.effort : undefined) ?? this.selectedEfforts.get(sessionId),
+      models,
+      efforts,
+      commands
+    }
+  }
+
+  async setModel(sessionId: string, model: string, _kind?: AgentKind): Promise<AgentChatState | null> {
+    const clean = model.trim()
+    if (clean) {
+      this.selectedModels.set(sessionId, clean)
+    } else {
+      this.selectedModels.delete(sessionId)
+    }
+    const rt = this.runtimes.get(sessionId)
+    if (!rt) return null
+    rt.model = clean || undefined
+
+    if (clean) {
+      if (rt.piRpc?.alive) {
+        const matched = rt.availableModels?.find((m) => m.id === clean)
+        const slashIdx = clean.indexOf('/')
+        const provider = matched?.provider ?? (slashIdx > 0 ? clean.slice(0, slashIdx) : '')
+        const modelId = slashIdx > 0 ? clean.slice(slashIdx + 1) : clean
+        if (provider && modelId) {
+          await rt.piRpc.setModel(provider, modelId)
+        }
+      } else if (rt.acp?.alive) {
+        await rt.acp.setModel(clean)
+      }
+    }
+
+    this.emitState(rt)
+    return this.snapshot(rt)
+  }
+
+  async setEffort(sessionId: string, effort: string, _kind?: AgentKind): Promise<AgentChatState | null> {
+    const clean = effort.trim()
+    if (clean) {
+      this.selectedEfforts.set(sessionId, clean)
+    } else {
+      this.selectedEfforts.delete(sessionId)
+    }
+    const rt = this.runtimes.get(sessionId)
+    if (!rt) return null
+    rt.effort = clean || undefined
+
+    if (clean) {
+      if (rt.piRpc?.alive) {
+        await rt.piRpc.setThinkingLevel(clean)
+      } else if (rt.acp?.alive) {
+        await rt.acp.setEffort(clean)
+      }
+    }
+
+    this.emitState(rt)
+    return this.snapshot(rt)
+  }
+
+  async compact(sessionId: string): Promise<{ ok: boolean; error?: string }> {
+    const rt = this.runtimes.get(sessionId)
+    if (rt?.piRpc?.alive) {
+      try {
+        await rt.piRpc.compact()
+        return { ok: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+    return {
+      ok: false,
+      error: 'Direct compaction is only exposed over Pi RPC; send /compact as a message for this CLI.'
+    }
+  }
+
+  private applyAcpCatalog(rt: ChatRuntime, update: AcpCatalogUpdate): void {
+    if (update.model) rt.model = update.model
+    if (update.availableModels?.length) {
+      rt.availableModels = mergeModels(update.availableModels, getDefaultModels(rt.kind))
+    }
+    if (update.effort) rt.effort = update.effort
+    if (update.availableEfforts?.length) {
+      rt.availableEfforts = update.availableEfforts
+    }
+    if (update.commands) {
+      rt.commands = mergeCommands(update.commands, getDefaultCommands(rt.kind))
+    }
+    this.emitState(rt)
+  }
+
+  private async syncPiCatalog(rt: ChatRuntime, client: PiRpcClient): Promise<void> {
+    const [state, models, levels, commands] = await Promise.all([
+      client.getState().catch(() => ({} as { model?: string; thinkingLevel?: string })),
+      client.getAvailableModels().catch(() => [] as AgentChatModelOption[]),
+      client.getAvailableThinkingLevels().catch(() => [] as string[]),
+      client.getCommands().catch(() => [] as AgentChatSlashCommand[])
+    ])
+    if (rt.piRpc !== client) return
+    if (!rt.model && state.model) rt.model = state.model
+    if (!rt.effort && state.thinkingLevel) rt.effort = state.thinkingLevel
+    if (models.length > 0) {
+      rt.availableModels = mergeModels(models, rt.availableModels ?? getDefaultModels(rt.kind))
+    }
+    if (levels.length > 0) {
+      rt.availableEfforts = levels
+    }
+    if (commands.length > 0) {
+      rt.commands = mergeCommands(commands, getDefaultCommands(rt.kind))
+    }
+    this.emitState(rt)
+  }
+
   private snapshot(rt: ChatRuntime): AgentChatState {
     return {
       sessionId: rt.sessionId,
@@ -314,7 +462,12 @@ export class AgentChatManager {
       pendingPermission: rt.pendingPermission,
       error: rt.error,
       nativeSessionId: rt.nativeSessionId,
-      historyId: rt.historyId
+      historyId: rt.historyId,
+      model: rt.model,
+      effort: rt.effort,
+      availableModels: rt.availableModels,
+      availableEfforts: rt.availableEfforts,
+      commands: rt.commands
     }
   }
 
@@ -334,6 +487,7 @@ export class AgentChatManager {
       // If the user switched agent kind or execution mode, tear down the old persistent driver
       // while preserving visible conversation history (like T3 Code mid-thread provider switch!).
       if (existing.kind !== opts.kind || existing.executionMode !== opts.executionMode) {
+        const kindChanged = existing.kind !== opts.kind
         this.teardownProcesses(existing)
         existing.kind = opts.kind
         existing.executionMode = opts.executionMode
@@ -342,6 +496,13 @@ export class AgentChatManager {
         existing.acpFallback = false
         existing.ready = false
         existing.error = undefined
+        if (kindChanged) {
+          existing.availableModels = undefined
+          existing.availableEfforts = getDefaultEfforts(opts.kind)
+          existing.commands = mergeCommands(undefined, getDefaultCommands(opts.kind))
+          existing.model = this.selectedModels.get(opts.sessionId)
+          existing.effort = this.selectedEfforts.get(opts.sessionId)
+        }
       }
       if (opts.cwd) existing.cwd = opts.cwd
       return existing
@@ -355,7 +516,11 @@ export class AgentChatManager {
       cwd: opts.cwd ?? this.cwds.get(opts.sessionId),
       running: false,
       ready: false,
-      messages: []
+      messages: [],
+      model: this.selectedModels.get(opts.sessionId),
+      effort: this.selectedEfforts.get(opts.sessionId),
+      availableEfforts: getDefaultEfforts(opts.kind),
+      commands: mergeCommands(undefined, getDefaultCommands(opts.kind))
     }
     this.runtimes.set(opts.sessionId, rt)
     return rt
@@ -441,13 +606,26 @@ export class AgentChatManager {
       : undefined
     const formattedPrompt = formatPromptWithMentions(opts.prompt, mentions, snapshots)
 
+    const effectiveModel =
+      opts.model?.trim() || rt.model || this.selectedModels.get(opts.sessionId) || opts.preferences?.model?.trim() || undefined
+    const effectiveEffort =
+      opts.reasoningEffort?.trim() || opts.effort || rt.effort || this.selectedEfforts.get(opts.sessionId) || undefined
+    if (effectiveModel) {
+      rt.model = effectiveModel
+      this.selectedModels.set(opts.sessionId, effectiveModel)
+    }
+    if (effectiveEffort) {
+      rt.effort = effectiveEffort
+      this.selectedEfforts.set(opts.sessionId, effectiveEffort)
+    }
+
     // Create streaming assistant placeholder message
     const assistantMsg: AgentChatMessage = {
       id: randomUUID(),
       role: 'assistant',
       createdAt: Date.now(),
       kind: opts.kind,
-      model: opts.model || opts.preferences?.model || undefined,
+      model: effectiveModel,
       parts: [],
       status: 'streaming'
     }
@@ -464,8 +642,15 @@ export class AgentChatManager {
     return this.snapshot(rt)
   }
 
+  private closeOpenThinking(msg: AgentChatMessage): void {
+    for (const part of msg.parts) {
+      if (part.type === 'thinking' && !part.done) part.done = true
+    }
+  }
+
   private appendText(rt: ChatRuntime, msg: AgentChatMessage, delta: string): void {
     if (!delta) return
+    this.closeOpenThinking(msg)
     const last = msg.parts[msg.parts.length - 1]
     if (last && last.type === 'text') {
       last.text += delta
@@ -498,6 +683,7 @@ export class AgentChatManager {
       status: AgentChatToolStatus
     }
   ): void {
+    this.closeOpenThinking(msg)
     const existing = msg.parts.find(
       (p): p is Extract<AgentChatPart, { type: 'tool' }> =>
         p.type === 'tool' && p.callId === tool.callId
@@ -725,9 +911,10 @@ export class AgentChatManager {
       const client = new PiRpcClient(activeCallbacks)
       if (isRemoteNative) {
         const args = ['--mode', 'rpc']
-        const model = opts.model?.trim() || opts.preferences?.model?.trim()
+        const model = rt.model || opts.model?.trim() || opts.preferences?.model?.trim()
+        const effort = rt.effort || opts.reasoningEffort?.trim() || opts.effort
         if (model) args.push('--model', model)
-        if (opts.effort) args.push('--thinking', opts.effort)
+        if (effort) args.push('--thinking', effort)
         const command = buildRemoteChatShellCommand({
           os: context.os,
           cwd: rt.cwd,
@@ -750,10 +937,11 @@ export class AgentChatManager {
             })
         const sessionDir = join(this.deps.dataRoot, 'agent-sessions')
         mkdirSync(sessionDir, { recursive: true })
+        const rawEffort = rt.effort || opts.reasoningEffort?.trim() || opts.effort
         const extras: AgentLaunchExtras = {
-          model: opts.model,
+          model: rt.model || opts.model,
           preferences: opts.preferences,
-          effort: opts.effort,
+          effort: toAgentEffort(rawEffort),
           resumeSessions: opts.preferences?.resumeSessions !== false,
           dataRoot: this.deps.dataRoot,
           workspaceDir,
@@ -798,6 +986,12 @@ export class AgentChatManager {
       rt.piRpc = client
       rt.ready = true
       this.emitState(rt)
+      // Sync live models, thinking levels, and commands without delaying the first turn.
+      const desiredEffort = rt.effort || opts.reasoningEffort?.trim() || opts.effort
+      if (desiredEffort) {
+        void client.setThinkingLevel(desiredEffort).catch(() => undefined)
+      }
+      void this.syncPiCatalog(rt, client)
     } else {
       // Update callbacks pointer indirectly via rt.activeAssistantId; wire turnDone
       // by wrapping a fresh listener on the next agent_end via a dedicated waiter.
@@ -856,6 +1050,9 @@ export class AgentChatManager {
         this.deps.emitEvent(rt.sessionId, { type: 'permission_request', request: full })
         this.emitState(rt)
       },
+      onCatalogUpdate: (update: AcpCatalogUpdate) => {
+        this.applyAcpCatalog(rt, update)
+      },
       onExit: (_code: number, _stderr: string) => {
         rt.ready = false
         rt.acp = undefined
@@ -865,6 +1062,8 @@ export class AgentChatManager {
     if (!rt.acp || !rt.acp.alive) {
       const client = new AcpClient(makeCallbacks())
       const subArgs = acpSubcommandArgs(rt.kind)
+      const desiredModel = rt.model || opts.model || opts.preferences?.model || undefined
+      const desiredEffort = rt.effort || opts.reasoningEffort || opts.effort || undefined
 
       if (isRemoteNative) {
         const { bin, fallbackBin } = remoteBinSpec(rt.kind)
@@ -879,7 +1078,8 @@ export class AgentChatManager {
           (cb) => spawnRemoteChatProcess(this.deps.ssh, rt.sessionId, command, cb),
           {
             cwd: rt.cwd || '.',
-            model: opts.model || opts.preferences?.model
+            model: desiredModel,
+            effort: desiredEffort
           }
         )
         rt.nativeSessionId = sid
@@ -907,7 +1107,8 @@ export class AgentChatManager {
           {
             cwd: spawnCwd,
             mcpServers,
-            model: opts.model || opts.preferences?.model
+            model: desiredModel,
+            effort: desiredEffort
           }
         )
         rt.nativeSessionId = sid
@@ -931,6 +1132,8 @@ export class AgentChatManager {
   ): Promise<void> {
     const isLocal = opts.sessionKind === 'local'
     const isRemoteNative = !isLocal && rt.executionMode === 'remote-native'
+    const effectiveModel = rt.model || opts.model || opts.preferences?.model || undefined
+    const effectiveEffort = rt.effort || opts.reasoningEffort || opts.effort || undefined
 
     let streamError: string | undefined
     const parser = new StreamJsonTurnParser(rt.kind, {
@@ -956,8 +1159,8 @@ export class AgentChatManager {
             kind: rt.kind,
             prompt,
             nativeSessionId: rt.nativeSessionId,
-            model: opts.model || opts.preferences?.model,
-            effort: opts.effort,
+            model: effectiveModel,
+            effort: effectiveEffort,
             isLocalNative: true,
             workspaceCwd: rt.cwd
           })
@@ -997,9 +1200,9 @@ export class AgentChatManager {
               connectionId: profile?.id
             })
         const extras: AgentLaunchExtras = {
-          model: opts.model || opts.preferences?.model,
+          model: effectiveModel,
           preferences: opts.preferences,
-          effort: opts.effort,
+          effort: toAgentEffort(effectiveEffort),
           resumeSessions: opts.preferences?.resumeSessions !== false,
           dataRoot: this.deps.dataRoot,
           workspaceDir,
@@ -1032,8 +1235,8 @@ export class AgentChatManager {
           kind: rt.kind,
           prompt,
           nativeSessionId: rt.nativeSessionId,
-          model: opts.model || opts.preferences?.model,
-          effort: opts.effort,
+          model: effectiveModel,
+          effort: effectiveEffort,
           isLocalNative: isLocal,
           mcpConfigPath,
           appendSystemPrompt: isLocal ? extras.appendSystemPrompt : undefined,
@@ -1188,6 +1391,8 @@ export class AgentChatManager {
     this.teardownProcesses(rt)
     this.runtimes.delete(sessionId)
     this.cwds.delete(sessionId)
+    this.selectedModels.delete(sessionId)
+    this.selectedEfforts.delete(sessionId)
   }
 
   async closeAll(): Promise<void> {

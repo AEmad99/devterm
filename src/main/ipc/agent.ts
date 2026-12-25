@@ -855,6 +855,46 @@ export function registerAgentIpc(
     }
   )
 
+  ipcMain.handle(
+    IPC.agentChatGetCatalog,
+    async (_e, opts: { sessionId: string; kind: AgentOpenOpts['kind'] }) =>
+      chatManager.getCatalog(opts.sessionId, opts.kind)
+  )
+
+  ipcMain.handle(
+    IPC.agentChatSetModel,
+    async (
+      _e,
+      sessionId: string,
+      model: string,
+      kind?: AgentOpenOpts['kind']
+    ): Promise<AgentChatState | null> => {
+      if (typeof sessionId !== 'string' || typeof model !== 'string') return null
+      return chatManager.setModel(sessionId, model, kind)
+    }
+  )
+
+  ipcMain.handle(
+    IPC.agentChatSetEffort,
+    async (
+      _e,
+      sessionId: string,
+      effort: string,
+      kind?: AgentOpenOpts['kind']
+    ): Promise<AgentChatState | null> => {
+      if (typeof sessionId !== 'string' || typeof effort !== 'string') return null
+      return chatManager.setEffort(sessionId, effort, kind)
+    }
+  )
+
+  ipcMain.handle(
+    IPC.agentChatCompact,
+    async (_e, sessionId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (typeof sessionId !== 'string') return { ok: false, error: 'Missing session id.' }
+      return chatManager.compact(sessionId)
+    }
+  )
+
   // Live cwd updates from the renderer's OSC 7 tracking. Fire-and-forget: a
   // stray update before the agent is open is harmless (the next open seeds from
   // opts.cwd and the renderer re-pushes), so we just record the latest value.

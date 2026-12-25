@@ -1,6 +1,19 @@
 import { randomUUID } from 'crypto'
-import type { AgentChatPermissionOption, AgentChatToolStatus } from '@shared/types'
+import type {
+  AgentChatModelOption,
+  AgentChatPermissionOption,
+  AgentChatSlashCommand,
+  AgentChatToolStatus
+} from '@shared/types'
 import { createLineSplitter, type ChatProcessHandle } from './transport'
+
+export interface AcpCatalogUpdate {
+  model?: string
+  availableModels?: AgentChatModelOption[]
+  effort?: string
+  availableEfforts?: string[]
+  commands?: AgentChatSlashCommand[]
+}
 
 export interface AcpCallbacks {
   onTextDelta: (delta: string) => void
@@ -19,6 +32,7 @@ export interface AcpCallbacks {
     detail?: string
     options: AgentChatPermissionOption[]
   }) => void
+  onCatalogUpdate?: (update: AcpCatalogUpdate) => void
   onExit: (code: number, stderr: string) => void
 }
 
@@ -85,6 +99,217 @@ function mapPermissionKind(kind: unknown): AgentChatPermissionOption['kind'] {
   return undefined
 }
 
+/** Shorten verbose absolute paths (e.g. `/C:/Users/.../mcp/devterm/foo.json`) for timeline labels. */
+function shortenToolPath(raw: string): string {
+  const norm = raw.replace(/\\/g, '/').replace(/^\/([A-Za-z]:\/)/, '$1').trim()
+  if (norm.length <= 44) return norm
+  const parts = norm.split('/').filter(Boolean)
+  if (parts.length <= 3) return norm
+  return `…/${parts.slice(-3).join('/')}`
+}
+
+/** Extract a concise non-duplicative detail string from a tool call's rawInput. */
+function summarizeRawInput(rawInput: unknown): string | undefined {
+  const obj = asObj(rawInput)
+  if (!obj) {
+    return typeof rawInput === 'string' && rawInput.trim()
+      ? rawInput.replace(/\s+/g, ' ').trim().slice(0, 96)
+      : undefined
+  }
+  for (const key of ['command', 'cmd', 'path', 'file_path', 'filePath', 'url', 'query', 'pattern']) {
+    const val = obj[key]
+    if (typeof val === 'string' && val.trim()) {
+      const clean = val.replace(/\s+/g, ' ').trim()
+      if (key === 'path' || key === 'file_path' || key === 'filePath') {
+        return shortenToolPath(clean)
+      }
+      return clean.slice(0, 96)
+    }
+  }
+  for (const key of ['tool', 'name', 'server']) {
+    const val = obj[key]
+    if (typeof val === 'string' && val.trim()) return val.trim().slice(0, 64)
+  }
+  return undefined
+}
+
+/**
+ * Normalize verbose ACP tool titles into crisp, deduplicated `(name, summary)` pairs.
+ * Handles cases seen in Antigravity / other ACP servers:
+ * - `"File /C:/Users/.../mcp/devterm/get_host_context.json"` → `{ name: "Read", summary: "…/mcp/devterm/get_host_context.json" }`
+ * - `"MCP Tool get_host_context"` → `{ name: "get_host_context", summary: inputSummary }`
+ * - `"MCP Tool"` (generic placeholder) → `{ name: "MCP Tool", summary: undefined }`
+ */
+export function formatAcpToolLabel(
+  rawTitle: string | undefined,
+  acpKind: string | undefined,
+  rawInput: unknown,
+  prev?: { name: string; summary?: string }
+): { name: string; summary?: string } {
+  const title = rawTitle?.replace(/\s+/g, ' ').trim()
+  const inputSummary = summarizeRawInput(rawInput)
+
+  const mcpMatch = title?.match(/^MCP\s+Tool(?:\s+(.+))?$/i)
+  if (mcpMatch) {
+    const toolName = mcpMatch[1]?.trim()
+    if (toolName) {
+      const summary =
+        inputSummary && inputSummary.toLowerCase() !== toolName.toLowerCase()
+          ? inputSummary
+          : undefined
+      return { name: toolName, summary }
+    }
+    // Generic `"MCP Tool"` update with no tool name: keep richer prior name if known.
+    if (prev?.name && prev.name.toLowerCase() !== 'mcp tool') {
+      return {
+        name: prev.name,
+        summary: prev.summary ?? inputSummary
+      }
+    }
+    return {
+      name: 'MCP Tool',
+      summary: inputSummary && inputSummary.toLowerCase() !== 'mcp tool' ? inputSummary : undefined
+    }
+  }
+
+  const fileMatch = title?.match(/^(File|Read|Write|Edit|Delete|Open)\s+(.+)$/i)
+  if (fileMatch) {
+    const verbRaw = fileMatch[1].toLowerCase()
+    const verb =
+      verbRaw === 'file'
+        ? acpKind === 'edit'
+          ? 'Edit'
+          : acpKind === 'delete'
+            ? 'Delete'
+            : 'Read'
+        : fileMatch[1][0].toUpperCase() + fileMatch[1].slice(1).toLowerCase()
+    const target = shortenToolPath(fileMatch[2])
+    return { name: verb, summary: target }
+  }
+
+  const cmdMatch = title?.match(/^(Run|Exec|Execute|Command|Shell|Terminal|Bash)\s+(.+)$/i)
+  if (cmdMatch) {
+    return { name: 'Run', summary: cmdMatch[2].slice(0, 96) }
+  }
+
+  if (title) {
+    const summary =
+      inputSummary && inputSummary.toLowerCase() !== title.toLowerCase() ? inputSummary : undefined
+    return { name: title, summary }
+  }
+
+  if (prev?.name) {
+    const candidate = prev.summary ?? inputSummary
+    const summary =
+      candidate && candidate.toLowerCase() !== prev.name.toLowerCase() ? candidate : undefined
+    return { name: prev.name, summary }
+  }
+
+  const fallbackName = acpKind?.trim() || 'tool'
+  const summary =
+    inputSummary && inputSummary.toLowerCase() !== fallbackName.toLowerCase()
+      ? inputSummary
+      : undefined
+  return { name: fallbackName, summary }
+}
+
+function parseAcpCommands(raw: unknown): AgentChatSlashCommand[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: AgentChatSlashCommand[] = []
+  for (const item of raw) {
+    const obj = asObj(item)
+    const name = asStr(obj?.name)?.trim().replace(/^\/+/, '')
+    if (!name) continue
+    const input = asObj(obj?.input)
+    out.push({
+      name,
+      description: asStr(obj?.description)?.trim() || 'Agent command',
+      source: 'agent',
+      argsHint: asStr(input?.hint)?.trim() || undefined
+    })
+  }
+  return out
+}
+
+function parseAcpModels(modelsObj: unknown): {
+  current?: string
+  available?: AgentChatModelOption[]
+} {
+  const obj = asObj(modelsObj)
+  if (!obj) return {}
+  const current = asStr(obj.currentModelId)?.trim() || undefined
+  const rawList = Array.isArray(obj.availableModels) ? obj.availableModels : []
+  const available: AgentChatModelOption[] = []
+  for (const item of rawList) {
+    const m = asObj(item)
+    const id = asStr(m?.modelId)?.trim() || asStr(m?.id)?.trim()
+    if (!id) continue
+    available.push({
+      id,
+      label: asStr(m?.name)?.trim() || id,
+      group: asStr(m?.description)?.trim() || undefined
+    })
+  }
+  return { current, available: available.length > 0 ? available : undefined }
+}
+
+function parseAcpConfigOptions(configOptions: unknown): {
+  modelConfigId?: string
+  model?: string
+  availableModels?: AgentChatModelOption[]
+  effortConfigId?: string
+  effort?: string
+  availableEfforts?: string[]
+} {
+  if (!Array.isArray(configOptions)) return {}
+  let modelConfigId: string | undefined
+  let model: string | undefined
+  let availableModels: AgentChatModelOption[] | undefined
+  let effortConfigId: string | undefined
+  let effort: string | undefined
+  let availableEfforts: string[] | undefined
+
+  for (const raw of configOptions) {
+    const opt = asObj(raw)
+    if (!opt || opt.type !== 'select') continue
+    const id = asStr(opt.id)?.trim()
+    if (!id) continue
+    const category = asStr(opt.category)?.toLowerCase() ?? ''
+    const label = asStr(opt.name)?.toLowerCase() ?? ''
+    const currentValue = asStr(opt.currentValue)?.trim() || undefined
+    const rawChoices = Array.isArray(opt.options) ? opt.options : []
+    const flatChoices: Array<{ value: string; name: string }> = []
+    for (const c of rawChoices) {
+      const co = asObj(c)
+      if (!co) continue
+      if (Array.isArray(co.options)) {
+        for (const sub of co.options) {
+          const so = asObj(sub)
+          const v = asStr(so?.value)?.trim()
+          if (v) flatChoices.push({ value: v, name: asStr(so?.name)?.trim() || v })
+        }
+      } else {
+        const v = asStr(co.value)?.trim()
+        if (v) flatChoices.push({ value: v, name: asStr(co.name)?.trim() || v })
+      }
+    }
+
+    if (category === 'thought_level' || /effort|reason|think/i.test(id) || /effort|reasoning|thinking/i.test(label)) {
+      effortConfigId = id
+      effort = currentValue
+      if (flatChoices.length > 0) availableEfforts = flatChoices.map((c) => c.value)
+    } else if (category === 'model' || id.toLowerCase() === 'model') {
+      modelConfigId = id
+      model = currentValue
+      if (flatChoices.length > 0) {
+        availableModels = flatChoices.map((c) => ({ id: c.value, label: c.name }))
+      }
+    }
+  }
+
+  return { modelConfigId, model, availableModels, effortConfigId, effort, availableEfforts }
+}
+
 /**
  * Standard Agent Client Protocol (ACP) JSON-RPC 2.0 client over stdio.
  * Drives ACP-capable agents (`agy acp`, `grok agent stdio`, `kimi acp`,
@@ -103,7 +328,9 @@ export class AcpClient {
   private stderrBuf = ''
   private closed = false
   private sessionId: string | null = null
-  private toolNames = new Map<string, string>()
+  private toolMeta = new Map<string, { name: string; summary?: string }>()
+  private modelConfigId?: string
+  private effortConfigId?: string
 
   constructor(private cb: AcpCallbacks) {
     this.splitter = createLineSplitter((line) => this.handleLine(line))
@@ -132,6 +359,7 @@ export class AcpClient {
         headers?: Array<{ name: string; value: string }>
       }>
       model?: string
+      effort?: string
     }
   ): Promise<string> {
     this.proc = await spawnFn({
@@ -156,7 +384,7 @@ export class AcpClient {
       'initialize',
       {
         protocolVersion: 1,
-        clientInfo: { name: 'DevTerm', version: '1.8.0' },
+        clientInfo: { name: 'DevTerm', version: '1.10.0' },
         clientCapabilities: {}
       },
       12_000
@@ -178,14 +406,73 @@ export class AcpClient {
     }
     this.sessionId = sid
 
+    const parsedModels = parseAcpModels(sessionRes?.models)
+    const parsedConfig = parseAcpConfigOptions(sessionRes?.configOptions)
+    if (parsedConfig.modelConfigId) this.modelConfigId = parsedConfig.modelConfigId
+    if (parsedConfig.effortConfigId) this.effortConfigId = parsedConfig.effortConfigId
+
+    const catalogUpdate: AcpCatalogUpdate = {}
+    const models = parsedModels.available ?? parsedConfig.availableModels
+    if (models?.length) catalogUpdate.availableModels = models
+    const currentModel = parsedModels.current ?? parsedConfig.model
+    if (currentModel) catalogUpdate.model = currentModel
+    if (parsedConfig.availableEfforts?.length) {
+      catalogUpdate.availableEfforts = parsedConfig.availableEfforts
+    }
+    if (parsedConfig.effort) catalogUpdate.effort = parsedConfig.effort
+    if (Object.keys(catalogUpdate).length > 0) {
+      this.cb.onCatalogUpdate?.(catalogUpdate)
+    }
+
     if (opts.model?.trim()) {
-      // Best-effort model selection when supported by the ACP agent.
-      await this.request('session/set_model', { sessionId: sid, modelId: opts.model.trim() }, 4000).catch(
-        () => undefined
-      )
+      await this.setModel(opts.model.trim())
+    }
+    if (opts.effort?.trim()) {
+      await this.setEffort(opts.effort.trim())
     }
 
     return sid
+  }
+
+  async setModel(modelId: string): Promise<boolean> {
+    if (!this.alive || !this.sessionId) return false
+    const clean = modelId.trim()
+    if (!clean) return false
+    try {
+      await this.request('session/set_model', { sessionId: this.sessionId, modelId: clean }, 4000)
+      this.cb.onCatalogUpdate?.({ model: clean })
+      return true
+    } catch {
+      if (!this.modelConfigId) return false
+      try {
+        await this.request(
+          'session/set_config_option',
+          { sessionId: this.sessionId, configId: this.modelConfigId, value: clean },
+          4000
+        )
+        this.cb.onCatalogUpdate?.({ model: clean })
+        return true
+      } catch {
+        return false
+      }
+    }
+  }
+
+  async setEffort(effort: string): Promise<boolean> {
+    if (!this.alive || !this.sessionId || !this.effortConfigId) return false
+    const clean = effort.trim()
+    if (!clean) return false
+    try {
+      await this.request(
+        'session/set_config_option',
+        { sessionId: this.sessionId, configId: this.effortConfigId, value: clean },
+        4000
+      )
+      this.cb.onCatalogUpdate?.({ effort: clean })
+      return true
+    } catch {
+      return false
+    }
   }
 
   async prompt(text: string): Promise<{ stopReason?: string }> {
@@ -375,6 +662,27 @@ export class AcpClient {
     const kind = asStr(update.sessionUpdate) || asStr(update.type)
     if (!kind) return
 
+    if (kind === 'available_commands_update') {
+      const commands = parseAcpCommands(update.availableCommands)
+      if (commands) this.cb.onCatalogUpdate?.({ commands })
+      return
+    }
+
+    if (kind === 'config_option_update') {
+      const parsed = parseAcpConfigOptions(update.configOptions)
+      if (parsed.modelConfigId) this.modelConfigId = parsed.modelConfigId
+      if (parsed.effortConfigId) this.effortConfigId = parsed.effortConfigId
+      const catalogUpdate: AcpCatalogUpdate = {}
+      if (parsed.availableModels?.length) catalogUpdate.availableModels = parsed.availableModels
+      if (parsed.model) catalogUpdate.model = parsed.model
+      if (parsed.availableEfforts?.length) catalogUpdate.availableEfforts = parsed.availableEfforts
+      if (parsed.effort) catalogUpdate.effort = parsed.effort
+      if (Object.keys(catalogUpdate).length > 0) {
+        this.cb.onCatalogUpdate?.(catalogUpdate)
+      }
+      return
+    }
+
     if (kind === 'agent_message_chunk' || kind === 'agent_message') {
       const text = extractTextBlock(update.content ?? update.delta ?? update.text)
       if (text) this.cb.onTextDelta(text)
@@ -389,9 +697,12 @@ export class AcpClient {
 
     if (kind === 'tool_call' || kind === 'tool_call_update') {
       const callId = asStr(update.toolCallId) || asStr(update.id) || randomUUID()
-      const title = asStr(update.title) || asStr(update.name)
-      const name = title || this.toolNames.get(callId) || asStr(update.kind) || 'tool'
-      if (title) this.toolNames.set(callId, title)
+      const rawTitle = asStr(update.title) || asStr(update.name)
+      const acpKind = asStr(update.kind)
+      const prev = this.toolMeta.get(callId)
+      const { name, summary } = formatAcpToolLabel(rawTitle, acpKind, update.rawInput, prev)
+      this.toolMeta.set(callId, { name, summary })
+
       const args =
         update.rawInput !== undefined
           ? typeof update.rawInput === 'string'
@@ -404,13 +715,6 @@ export class AcpClient {
           ? typeof update.rawOutput === 'string'
             ? update.rawOutput
             : JSON.stringify(update.rawOutput, null, 2)
-          : undefined)
-      const summary =
-        asStr(update.title) ||
-        (asObj(update.rawInput)
-          ? asStr(asObj(update.rawInput)?.command) ||
-            asStr(asObj(update.rawInput)?.path) ||
-            asStr(asObj(update.rawInput)?.file_path)
           : undefined)
       this.cb.onToolUpsert({
         callId,
