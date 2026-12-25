@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, ChevronDown, Search } from 'lucide-react'
+import { Check, ChevronDown, RefreshCw, Search } from 'lucide-react'
 import type { AgentChatModelOption } from '@shared/types'
 import { EffortGlyph, resolveEffortBars } from './EffortGlyph'
 import { formatEffortShort } from '../../lib/chat-commands'
@@ -13,14 +13,16 @@ interface ChatModelPickerProps {
   selectedEffort: string | undefined
   onSelectModel: (modelId: string) => void
   onSelectEffort: (effort: string) => void
+  onRefreshModels?: () => void
+  refreshingModels?: boolean
   disabled?: boolean
 }
 
 /**
  * T3 Code-style combined Model + Effort picker rendered inside the floating
  * composer's controls bar. Left column lists searchable grouped models (with
- * custom ID entry); right column lists reasoning effort tiers with rising
- * whole-pixel `EffortGlyph` bars.
+ * custom ID entry and live CLI refresh); right column lists reasoning effort
+ * tiers with rising whole-pixel `EffortGlyph` bars.
  */
 export function ChatModelPicker({
   open,
@@ -31,6 +33,8 @@ export function ChatModelPicker({
   selectedEffort,
   onSelectModel,
   onSelectEffort,
+  onRefreshModels,
+  refreshingModels = false,
   disabled = false
 }: ChatModelPickerProps) {
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -146,6 +150,18 @@ export function ChatModelPicker({
                   }
                 }}
               />
+              {onRefreshModels && (
+                <button
+                  type="button"
+                  className="agent-chat-model-refresh"
+                  title="Refresh latest models from CLI"
+                  aria-label="Refresh latest models from CLI"
+                  disabled={refreshingModels}
+                  onClick={() => onRefreshModels()}
+                >
+                  <RefreshCw size={11} className={refreshingModels ? 'agent-chat-spin' : ''} />
+                </button>
+              )}
             </div>
 
             <div className="agent-chat-model-list">

@@ -3,6 +3,44 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## 1.11.0 — 2026-12-25
+
+### Performance & Size
+
+- **Lazy-loaded renderer & split CodeMirror languages** (`App.tsx`, `LocalSessionView.tsx`, `RemoteSessionView.tsx`, `TerminalLayout.tsx`, `AgentPane.tsx`, `src/renderer/lib/cm-languages.ts`, `src/renderer/lib/markdown-meta.ts`, `electron.vite.config.ts`):
+  - Eager startup app shell (`index-*.js`) reduced from **825.36 kB → 343.57 kB (-58.4%)** and total eager startup JS (`index` + `xterm`) reduced from **2.40 MB → 1.66 MB (-30.9%)**.
+  - Split CodeMirror 6 grammars (`cm-languages`) from a monolithic **1,091.24 kB** bundle into **19.05 kB** plus tiny on-demand per-language dynamic chunks.
+  - Lazy-loaded all 17 non-initial modals, panels, managers, `GitPanel`, `SettingsModal`, `CommandPalette`, `BrowserPane`, `SftpBrowser`, `PortForwardPanel`, `AgentPane`, and `AgentChatPane`.
+  - Dropped unused duplicate **23.57 MB** `assets/ort-wasm-simd-threaded.asyncify-*.wasm` asset while preserving the real `public/ort/` Whisper WASM files.
+- **Smaller packaged dependencies** (`package.json`, `scripts/agent-closure-pack.cjs`, `electron-builder.yml`):
+  - Reclassified 27 Vite-bundled renderer-only packages from `dependencies` to `devDependencies`, removed unused `@electron/rebuild` and `@xterm/addon-webgl`, and stripped TypeScript/source/wrong-platform clipboard binaries from the packaged agent closure.
+- **Main-process & renderer hot paths**:
+  - Optimized `output-ring.ts` (zero-alloc reverse UTF-8 suffix, ASCII byte fast-path, lazy ring growth), `scrollback.ts`, `search/ansi.ts`, `search/index.ts`, `git/index.ts` (O(1) `parsePorcelain` count, `Buffer.concat`), `fs/local.ts`, `fs/watch.ts` (non-overlapping `setTimeout` chain), `ssh/sftp.ts` (parallel unlinks + stat-based `expectedMtimeMs` write guard), `workspace-files.ts`, `bridge-activity.ts` (O(1) appendFile), and `resolve-cli.ts` (`PATH` fast-path + parallel Windows `reg query`).
+  - Added 250 ms throttling for hibernated `IPC.terminalActivity` in `ipc/pty.ts` and `ipc/ssh.ts`, ref-counted git watchers in `ipc/git.ts`, and `WeakMap`-memoized O(1) hotkey lookup in `hotkeys.ts`.
+  - Batched streaming `AgentChatPane` deltas per `requestAnimationFrame`, added bounded LRU markdown caching (`renderMarkdownToSafeHtmlCached`) with safe paragraph splitting during streaming, memoized message/worklog components, debounced `EditorView` doc sync with stat-based save guard, gated `useBridgeActivity` behind `agentAlive`, scoped context-menu listeners to open menus only, and gated `.app::before`/`.app::after` GPU layers behind `:root[data-glass='on']`.
+
+### Added
+
+- **Live CLI Model & Custom Slash Command Discovery** (`src/main/agent/chat/model-discovery.ts`, `ChatModelPicker.tsx`):
+  - Automatically discovers latest models and custom commands from installed local and `remote-native` SSH CLIs (`agy`, `grok`, `opencode`, `cursor-agent`, `muse`, `pi`, `kimi`, `codex`, `claude`) with 60s TTL caching and a manual **Refresh** button inside the model picker.
+  - Updated fallback model catalogs to current CLI models and expanded effort support (`xhigh`, `minimal`, `none`, `ultra`).
+- **Chat & Search QoL**:
+  - Added hover copy buttons on code blocks and a floating **Latest ↓** jump-to-bottom button in `AgentChatPane`.
+  - Added matching query highlighting and O(1) session title lookup in `GlobalSearchModal`.
+  - Added `gitStatus` and diff request wiring to `FileTree` in `FileExplorer`.
+
+### Fixed
+
+- **Chat mode CLI commands across all 10 agents** (`src/main/agent/chat/{manager,transport,acp-client,stream-json,pi-rpc}.ts`):
+  - Fixed Windows `.cmd`/`.bat` shim spawning using `cmd.exe /d /s /c` with safe `quoteWindowsCmdArg` / `buildWindowsCmdLine` and stdin prompt piping for `claude` and `codex`.
+  - Fixed `grok` (`-p <prompt> --output-format streaming-json`, ACP `agent stdio`, `GROK_FOLDER_TRUST=0`), `kimi` (`-p <prompt> --output-format stream-json --yolo --session <id>`), `antigravity` (`--output-format stream-json`), `muse` (`--json`, `MUSE_NO_AUTO_UPDATE=1`, JSONL envelope parsing), `cursor` (ACP `authenticate` handshake + consolidated-frame deduplication), `claude` (`--effort`, `system/init` catalog sync), and `codex` (`exec ... resume <id> -` flag order).
+  - Wired `prepareLocalConfigSpec` into `runAcpTurn` so local-bridge ACP sessions inherit `AGENTS.md`, MCP configs, and isolated CLI homes.
+- **Slash (`/`) commands in Agent Chat** (`AgentChatPane.tsx`, `src/main/agent/chat/{manager,catalog}.ts`):
+  - Fixed stale closure in `handlePickSlashCommand`, added `/mention`, `/status`, `/session`, and `/name` handling, executed zero-arg commands immediately on Enter/Click (while Tab autocompletes), and expanded curated workflow commands via `expandWorkflowSlashCommand` for headless CLIs.
+- **Local `@` mention in File Explorer**: fixed the `@` mention button in `FileExplorer` to target `active.id` so local terminal files can be sent directly into Agent Chat.
+- **Native setup script on Linux/macOS**: fixed `scripts/setup-native.mjs` bundled Node extraction path (`bin/node`).
+- **Transfer queue test flake**: added retry options to temp-dir cleanup in `src/main/transfers/queue.test.ts`.
+
 ## 1.10.0 — 2026-12-25
 
 ### Added

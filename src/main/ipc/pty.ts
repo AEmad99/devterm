@@ -19,11 +19,40 @@ export function registerPtyIpc(_getWindow: () => BrowserWindow | null): PtyManag
   // way the renderer seeds/queries it (by session id, not raw PTY id).
   const searchKeys = new Map<string, string>()
   const searchKey = (id: string) => searchKeys.get(id) ?? id
+
+  // Hibernated terminals don't need 250 IPC/sec just to pulse an activity dot.
+  // Accumulate byte counts per session and flush at most every 250ms.
+  const ACTIVITY_THROTTLE_MS = 250
+  const pendingActivity = new Map<string, { bytes: number; timer: NodeJS.Timeout }>()
+  const clearActivity = (sessionId: string) => {
+    const entry = pendingActivity.get(sessionId)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    pendingActivity.delete(sessionId)
+  }
+  const pushActivity = (sessionId: string, bytes: number) => {
+    const existing = pendingActivity.get(sessionId)
+    if (existing) {
+      existing.bytes += bytes
+      return
+    }
+    const timer = setTimeout(() => {
+      const entry = pendingActivity.get(sessionId)
+      pendingActivity.delete(sessionId)
+      if (entry && entry.bytes > 0) {
+        send(`${IPC.terminalActivity}:${sessionId}`, { bytes: entry.bytes })
+      }
+    }, ACTIVITY_THROTTLE_MS)
+    timer.unref?.()
+    pendingActivity.set(sessionId, { bytes, timer })
+  }
+
   const dropSearchKey = (id: string) => {
     // Mirror the SSH path: a dead session must not keep surfacing stale hits.
     const sessionId = searchKeys.get(id)
     globalSearchIndex.clearSession(sessionId ?? id)
     if (sessionId) {
+      clearActivity(sessionId)
       globalOutputRings.unbindSession(sessionId, outputStreamKey('pty', id))
     }
     searchKeys.delete(id)
@@ -42,11 +71,10 @@ export function registerPtyIpc(_getWindow: () => BrowserWindow | null): PtyManag
     }
     const sessionId = searchKeys.get(id)
     if (globalOutputRings.isForwarding(outputKey)) {
+      if (sessionId) clearActivity(sessionId)
       send(`${IPC.ptyData}:${id}`, data)
     } else if (sessionId) {
-      send(`${IPC.terminalActivity}:${sessionId}`, {
-        bytes: Buffer.byteLength(data, 'utf8')
-      })
+      pushActivity(sessionId, Buffer.byteLength(data, 'utf8'))
     }
   })
   const manager = new PtyManager({

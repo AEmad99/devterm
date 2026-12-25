@@ -24,19 +24,22 @@ export function useTransfersSync(): void {
       setItems(items)
       // Reconcile per-item live listeners. New ids get a fresh subscriber;
       // ids no longer present get unsubscribed.
-      const present = new Set(items.map((it) => it.id))
+      const active = new Set<string>()
+      for (const it of items) {
+        if (!it.done) active.add(it.id)
+      }
       for (const [id, off] of listeners.current) {
-        if (!present.has(id)) {
+        if (!active.has(id)) {
           off()
           listeners.current.delete(id)
         }
       }
-      for (const it of items) {
-        if (!listeners.current.has(it.id)) {
-          const off = window.devterm.transfers.onProgress(it.id, (ev) => {
-            applyEvent(it.id, ev)
+      for (const id of active) {
+        if (!listeners.current.has(id)) {
+          const off = window.devterm.transfers.onProgress(id, (ev) => {
+            applyEvent(id, ev)
           })
-          listeners.current.set(it.id, off)
+          listeners.current.set(id, off)
         }
       }
     })

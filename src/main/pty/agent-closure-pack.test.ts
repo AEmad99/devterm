@@ -50,12 +50,23 @@ describe('Agent nested-closure packaging', () => {
       writeFileSync(join(nested, 'typebox', 'index.js'), 'module.exports = {}\n')
       writeFileSync(join(nested, 'typebox', 'index.js.map'), '{}')
       writeFileSync(join(nested, 'typebox', 'index.d.ts'), 'export {}\n')
+      writeFileSync(join(nested, 'typebox', 'index.ts'), 'export const x: number = 1\n')
       mkdirSync(join(nested, 'typebox', 'docs'), { recursive: true })
       writeFileSync(join(nested, 'typebox', 'docs', 'guide.md'), '# guide\n')
       mkdirSync(join(nested, '@esbuild', 'linux-x64', 'bin'), { recursive: true })
       writeFileSync(join(nested, '@esbuild', 'linux-x64', 'bin', 'esbuild'), 'linux')
       mkdirSync(join(nested, '@esbuild', 'win32-x64', 'bin'), { recursive: true })
       writeFileSync(join(nested, '@esbuild', 'win32-x64', 'bin', 'esbuild.exe'), 'win')
+      mkdirSync(join(nested, '@mariozechner', 'clipboard-linux-x64-gnu'), { recursive: true })
+      writeFileSync(
+        join(nested, '@mariozechner', 'clipboard-linux-x64-gnu', 'clipboard.node'),
+        'linux'
+      )
+      mkdirSync(join(nested, '@mariozechner', 'clipboard-win32-x64-msvc'), { recursive: true })
+      writeFileSync(
+        join(nested, '@mariozechner', 'clipboard-win32-x64-msvc', 'clipboard.node'),
+        'win'
+      )
 
       mirrorAgentClosure(projectDir, appOutDir, { platform: 'win32', arch: 'x64' })
 
@@ -63,6 +74,7 @@ describe('Agent nested-closure packaging', () => {
       assert.ok(existsSync(join(dest, 'typebox', 'index.js')))
       assert.equal(existsSync(join(dest, 'typebox', 'index.js.map')), false)
       assert.equal(existsSync(join(dest, 'typebox', 'index.d.ts')), false)
+      assert.equal(existsSync(join(dest, 'typebox', 'index.ts')), false)
       assert.equal(existsSync(join(dest, 'typebox', 'docs', 'guide.md')), false)
       // yaml's dist/doc is runtime code, not a documentation folder.
       mkdirSync(join(nested, 'yaml', 'dist', 'doc'), { recursive: true })
@@ -77,6 +89,8 @@ describe('Agent nested-closure packaging', () => {
       assert.ok(existsSync(join(dest, 'yaml', 'dist', 'compose', 'composer.js')))
       assert.equal(existsSync(join(dest, '@esbuild', 'linux-x64')), false)
       assert.ok(existsSync(join(dest, '@esbuild', 'win32-x64', 'bin', 'esbuild.exe')))
+      assert.equal(existsSync(join(dest, '@mariozechner', 'clipboard-linux-x64-gnu')), false)
+      assert.ok(existsSync(join(dest, '@mariozechner', 'clipboard-win32-x64-msvc', 'clipboard.node')))
     } finally {
       rmSync(projectDir, { recursive: true, force: true })
       rmSync(appOutDir, { recursive: true, force: true })

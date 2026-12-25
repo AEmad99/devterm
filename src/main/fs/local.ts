@@ -10,39 +10,52 @@ export function localHome(): string {
   return os.homedir()
 }
 
+const LIST_STAT_CONCURRENCY = 32
+
 export async function listLocal(dir?: string): Promise<DirListing> {
   const path = dir && dir.trim() ? normalize(dir) : localHome()
   const names = await fs.readdir(path)
-  const entries: FileEntry[] = []
-  for (const name of names) {
-    const full = join(path, name)
-    try {
-      const lst = await fs.lstat(full)
-      const isSymlink = lst.isSymbolicLink()
-      // Resolve symlink target to know if it behaves as a directory.
-      const st = isSymlink ? await fs.stat(full).catch(() => lst) : lst
-      const isDir = st.isDirectory()
-      entries.push({
-        name,
-        path: full,
-        isDir,
-        isSymlink,
-        size: st.size,
-        mtimeMs: st.mtimeMs,
-        mode: formatMode(lst.mode, isDir, isSymlink)
-      })
-    } catch {
-      // Unreadable entry (permissions, broken link) — list it minimally.
-      entries.push({
-        name,
-        path: full,
-        isDir: false,
-        isSymlink: false,
-        size: 0,
-        mtimeMs: 0,
-        mode: '----------'
-      })
+  const entries = new Array<FileEntry>(names.length)
+  let nextIdx = 0
+  const workers = Math.min(LIST_STAT_CONCURRENCY, names.length)
+
+  const worker = async () => {
+    while (nextIdx < names.length) {
+      const idx = nextIdx++
+      const name = names[idx]
+      const full = join(path, name)
+      try {
+        const lst = await fs.lstat(full)
+        const isSymlink = lst.isSymbolicLink()
+        // Resolve symlink target to know if it behaves as a directory.
+        const st = isSymlink ? await fs.stat(full).catch(() => lst) : lst
+        const isDir = st.isDirectory()
+        entries[idx] = {
+          name,
+          path: full,
+          isDir,
+          isSymlink,
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+          mode: formatMode(lst.mode, isDir, isSymlink)
+        }
+      } catch {
+        // Unreadable entry (permissions, broken link) — list it minimally.
+        entries[idx] = {
+          name,
+          path: full,
+          isDir: false,
+          isSymlink: false,
+          size: 0,
+          mtimeMs: 0,
+          mode: '----------'
+        }
+      }
     }
+  }
+
+  if (workers > 0) {
+    await Promise.all(Array.from({ length: workers }, worker))
   }
   entries.sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1))
   const parent = dirname(path)
@@ -82,7 +95,8 @@ export async function readFileLocal(path: string): Promise<FileContent> {
 
 export async function writeFileLocal(
   path: string,
-  content: string
+  content: string,
+  expectedMtimeMs?: number
 ): Promise<{ mtimeMs: number; size: number }> {
   const p = normalize(path)
   // Cap writes at the same size the editor refuses to open. The renderer never
@@ -90,6 +104,16 @@ export async function writeFileLocal(
   // caller from allocating an unbounded Buffer and OOM-killing the main process.
   if (Buffer.byteLength(content, 'utf8') > MAX_EDIT_BYTES)
     throw new Error(`Refusing to write more than ${MAX_EDIT_BYTES / 1024 / 1024} MB`)
+  if (typeof expectedMtimeMs === 'number' && expectedMtimeMs > 0) {
+    try {
+      const current = await fs.stat(p)
+      if (current.mtimeMs !== expectedMtimeMs) {
+        throw new Error('file changed on disk since it was opened — not overwritten')
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err
+    }
+  }
   const buf = encodeText(content)
   await fs.writeFile(p, buf)
   const st = await fs.stat(p)

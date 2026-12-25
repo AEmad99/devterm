@@ -57,7 +57,9 @@ function fakeSftp(remoteRoot: string): SFTPWrapper {
 describe('TransferQueue offset resume', () => {
   const dirs: string[] = []
   after(async () => {
-    await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true })))
+    await Promise.all(
+      dirs.map((d) => rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
+    )
   })
 
   it('continues a download from the persisted offset and finalizes the partial', async () => {

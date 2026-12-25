@@ -40,13 +40,47 @@ const CACHE_TTL_MS = 20_000
 const MAX_DEFAULT_FILE_BYTES = 48_000
 const MAX_DEFAULT_TOTAL_BYTES = 160_000
 
+interface IndexedEntry {
+  entry: WorkspaceFileEntry
+  nameLower: string
+  pathLower: string
+  depth: number
+}
+
 interface CachedIndex {
   cwd: string
   at: number
-  entries: WorkspaceFileEntry[]
+  entries: IndexedEntry[]
 }
 
 const indexCache = new Map<string, CachedIndex>()
+
+function countDepth(path: string): number {
+  let depth = 1
+  for (let i = 0; i < path.length; i++) {
+    if (path.charCodeAt(i) === 47) depth++
+  }
+  return depth
+}
+
+function isWordBoundaryChar(code: number): boolean {
+  // '-', '_', '.', '/'
+  return code === 45 || code === 95 || code === 46 || code === 47
+}
+
+function toIndexedEntries(entries: readonly WorkspaceFileEntry[]): IndexedEntry[] {
+  const out = new Array<IndexedEntry>(entries.length)
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]
+    out[i] = {
+      entry,
+      nameLower: entry.name.toLowerCase(),
+      pathLower: entry.path.toLowerCase(),
+      depth: countDepth(entry.path)
+    }
+  }
+  return out
+}
 
 /** Clear cached file index for a session (or all sessions when omitted). */
 export function clearWorkspaceFileCache(sessionId?: string): void {
@@ -111,27 +145,21 @@ export function buildEntriesFromPaths(
 
   entries.sort((a, b) => {
     if (a.isDir !== b.isDir) return a.isDir ? 1 : -1
-    const depthDiff = a.path.split('/').length - b.path.split('/').length
+    const depthDiff = countDepth(a.path) - countDepth(b.path)
     if (depthDiff !== 0) return depthDiff
-    return a.path.localeCompare(b.path)
+    return a.path < b.path ? -1 : a.path > b.path ? 1 : 0
   })
 
   return entries
 }
 
-/**
- * Score a candidate file/folder against a user `@query`.
- * Returns `null` when it does not match, or a higher-is-better numeric score.
- */
-export function scoreWorkspaceFile(entry: WorkspaceFileEntry, rawQuery: string): number | null {
-  const q = rawQuery.trim().toLowerCase().replace(/\\/g, '/')
+function scoreIndexedEntry(item: IndexedEntry, q: string): number | null {
   if (!q) {
     // Empty query (`@`): prefer shallow files first, then folders.
-    const depth = entry.path.split('/').length
-    return (entry.isDir ? 10 : 100) - depth * 5
+    return (item.entry.isDir ? 10 : 100) - item.depth * 5
   }
-  const name = entry.name.toLowerCase()
-  const full = entry.path.toLowerCase()
+  const name = item.nameLower
+  const full = item.pathLower
 
   if (name === q) return 1000 - full.length * 0.01
   if (full === q) return 980
@@ -140,13 +168,13 @@ export function scoreWorkspaceFile(entry: WorkspaceFileEntry, rawQuery: string):
 
   const nameIdx = name.indexOf(q)
   if (nameIdx >= 0) {
-    const wordBoundary = nameIdx === 0 || /[-_./]/.test(name[nameIdx - 1])
+    const wordBoundary = nameIdx === 0 || isWordBoundaryChar(name.charCodeAt(nameIdx - 1))
     return (wordBoundary ? 720 : 650) - nameIdx - full.length * 0.02
   }
 
   const fullIdx = full.indexOf(q)
   if (fullIdx >= 0) {
-    const wordBoundary = fullIdx === 0 || /[-_./]/.test(full[fullIdx - 1])
+    const wordBoundary = fullIdx === 0 || isWordBoundaryChar(full.charCodeAt(fullIdx - 1))
     return (wordBoundary ? 600 : 540) - fullIdx * 0.5 - full.length * 0.02
   }
 
@@ -154,18 +182,59 @@ export function scoreWorkspaceFile(entry: WorkspaceFileEntry, rawQuery: string):
   let qi = 0
   let consecutive = 0
   let score = 200
-  for (let i = 0; i < full.length && qi < q.length; i++) {
-    if (full[i] === q[qi]) {
+  const qLen = q.length
+  const fullLen = full.length
+  let targetChar = q.charCodeAt(0)
+  for (let i = 0; i < fullLen; i++) {
+    if (full.charCodeAt(i) === targetChar) {
       qi++
       consecutive++
       score += consecutive * 8
-      if (i === 0 || /[-_./]/.test(full[i - 1])) score += 20
+      if (i === 0 || isWordBoundaryChar(full.charCodeAt(i - 1))) score += 20
+      if (qi === qLen) break
+      targetChar = q.charCodeAt(qi)
     } else {
       consecutive = 0
     }
   }
-  if (qi < q.length) return null
-  return score - full.length * 0.2 - (entry.isDir ? 15 : 0)
+  if (qi < qLen) return null
+  return score - fullLen * 0.2 - (item.entry.isDir ? 15 : 0)
+}
+
+/**
+ * Score a candidate file/folder against a user `@query`.
+ * Returns `null` when it does not match, or a higher-is-better numeric score.
+ */
+export function scoreWorkspaceFile(entry: WorkspaceFileEntry, rawQuery: string): number | null {
+  const q = rawQuery.trim().toLowerCase().replace(/\\/g, '/')
+  return scoreIndexedEntry(
+    {
+      entry,
+      nameLower: entry.name.toLowerCase(),
+      pathLower: entry.path.toLowerCase(),
+      depth: countDepth(entry.path)
+    },
+    q
+  )
+}
+
+function rankIndexedFiles(
+  indexed: readonly IndexedEntry[],
+  rawQuery: string,
+  limit = 30
+): WorkspaceFileEntry[] {
+  const q = rawQuery.trim().toLowerCase().replace(/\\/g, '/')
+  const max = Math.max(1, limit)
+  const scored: Array<{ entry: WorkspaceFileEntry; score: number }> = []
+  for (let i = 0; i < indexed.length; i++) {
+    const item = indexed[i]
+    const s = scoreIndexedEntry(item, q)
+    if (s !== null) scored.push({ entry: item.entry, score: s })
+  }
+  scored.sort((a, b) =>
+    b.score !== a.score ? b.score - a.score : a.entry.path < b.entry.path ? -1 : a.entry.path > b.entry.path ? 1 : 0
+  )
+  return scored.slice(0, max).map((x) => x.entry)
 }
 
 /** Fuzzy-search workspace entries for `@` mention autocomplete. */
@@ -174,13 +243,7 @@ export function rankWorkspaceFiles(
   query: string,
   limit = 30
 ): WorkspaceFileEntry[] {
-  const scored: Array<{ entry: WorkspaceFileEntry; score: number }> = []
-  for (const entry of entries) {
-    const s = scoreWorkspaceFile(entry, query)
-    if (s !== null) scored.push({ entry, score: s })
-  }
-  scored.sort((a, b) => b.score - a.score || a.entry.path.localeCompare(b.entry.path))
-  return scored.slice(0, Math.max(1, limit)).map((x) => x.entry)
+  return rankIndexedFiles(toIndexedEntries(entries), query, limit)
 }
 
 async function listLocalViaGit(cwd: string): Promise<string[] | null> {
@@ -200,32 +263,46 @@ async function listLocalViaGit(cwd: string): Promise<string[] | null> {
   }
 }
 
+const WALK_CONCURRENCY = 16
+
 async function listLocalViaWalk(cwd: string): Promise<string[]> {
   const results: string[] = []
-  const queue: Array<{ abs: string; rel: string; depth: number }> = [{ abs: cwd, rel: '', depth: 0 }]
+  let frontier: Array<{ abs: string; rel: string; depth: number }> = [
+    { abs: cwd, rel: '', depth: 0 }
+  ]
 
-  while (queue.length > 0 && results.length < MAX_INDEX_FILES) {
-    const cur = queue.shift()!
-    let dirents
-    try {
-      dirents = await fs.readdir(cur.abs, { withFileTypes: true })
-    } catch {
-      continue
-    }
-    for (const d of dirents) {
-      if (results.length >= MAX_INDEX_FILES) break
-      const name = d.name
-      if (IGNORED_DIRS.has(name) || name === '.DS_Store') continue
-      const rel = cur.rel ? `${cur.rel}/${name}` : name
-      if (d.isDirectory()) {
-        results.push(`${rel}/`)
-        if (cur.depth < MAX_WALK_DEPTH) {
-          queue.push({ abs: join(cur.abs, name), rel, depth: cur.depth + 1 })
+  while (frontier.length > 0 && results.length < MAX_INDEX_FILES) {
+    const nextFrontier: Array<{ abs: string; rel: string; depth: number }> = []
+    let idx = 0
+    const workers = Math.min(WALK_CONCURRENCY, frontier.length)
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        while (idx < frontier.length && results.length < MAX_INDEX_FILES) {
+          const cur = frontier[idx++]
+          let dirents
+          try {
+            dirents = await fs.readdir(cur.abs, { withFileTypes: true })
+          } catch {
+            continue
+          }
+          for (const d of dirents) {
+            if (results.length >= MAX_INDEX_FILES) break
+            const name = d.name
+            if (IGNORED_DIRS.has(name) || name === '.DS_Store') continue
+            const rel = cur.rel ? `${cur.rel}/${name}` : name
+            if (d.isDirectory()) {
+              results.push(`${rel}/`)
+              if (cur.depth < MAX_WALK_DEPTH) {
+                nextFrontier.push({ abs: join(cur.abs, name), rel, depth: cur.depth + 1 })
+              }
+            } else {
+              results.push(rel)
+            }
+          }
         }
-      } else {
-        results.push(rel)
-      }
-    }
+      })
+    )
+    frontier = nextFrontier
   }
   return results
 }
@@ -315,12 +392,12 @@ export async function searchSessionWorkspaceFiles(opts: {
   const now = Date.now()
   const cached = !opts.forceRefresh ? indexCache.get(cacheKey) : undefined
 
-  let entries: WorkspaceFileEntry[]
+  let indexed: IndexedEntry[]
   if (cached && now - cached.at < CACHE_TTL_MS) {
-    entries = cached.entries
+    indexed = cached.entries
   } else if (opts.sessionKind === 'local') {
-    entries = await indexLocalWorkspace(cwd)
-    indexCache.set(cacheKey, { cwd, at: now, entries })
+    indexed = toIndexedEntries(await indexLocalWorkspace(cwd))
+    indexCache.set(cacheKey, { cwd, at: now, entries: indexed })
   } else {
     if (!opts.ssh) {
       return { cwd, entries: [], total: 0 }
@@ -331,15 +408,15 @@ export async function searchSessionWorkspaceFiles(opts: {
             .trim()
             .split(/\r?\n/)[0] || '.'
         : cwd
-    entries = await indexRemoteWorkspace(opts.ssh, opts.sessionId, resolvedCwd)
-    indexCache.set(cacheKey, { cwd: resolvedCwd, at: now, entries })
+    indexed = toIndexedEntries(await indexRemoteWorkspace(opts.ssh, opts.sessionId, resolvedCwd))
+    indexCache.set(cacheKey, { cwd: resolvedCwd, at: now, entries: indexed })
   }
 
-  const matches = rankWorkspaceFiles(entries, opts.query ?? '', opts.limit ?? 30)
+  const matches = rankIndexedFiles(indexed, opts.query ?? '', opts.limit ?? 30)
   return {
     cwd,
     entries: matches,
-    total: entries.length
+    total: indexed.length
   }
 }
 
@@ -352,9 +429,8 @@ export interface MentionedFileSnapshot {
 }
 
 /**
- * Read `@mentioned` files/folders safely (local `fs` or remote SFTP) for
- * attaching context when the agent does not have direct local filesystem access
- * (e.g. remote `local-bridge` mode) or when explicit inline attachment is requested.
+ * Read `@mentioned` files/folders safely (local `fs` or remote SFTP) in parallel
+ * while preserving order and enforcing the total context byte budget.
  */
 export async function readMentionedFiles(opts: {
   sessionId: string
@@ -367,19 +443,13 @@ export async function readMentionedFiles(opts: {
 }): Promise<MentionedFileSnapshot[]> {
   const maxFile = opts.maxFileBytes ?? MAX_DEFAULT_FILE_BYTES
   const maxTotal = opts.maxTotalBytes ?? MAX_DEFAULT_TOTAL_BYTES
-  const results: MentionedFileSnapshot[] = []
-  let usedBytes = 0
+  const cleaned = opts.paths.map((p) => p.trim()).filter(Boolean)
+  if (cleaned.length === 0) return []
 
-  for (const rawPath of opts.paths) {
-    const clean = rawPath.trim()
-    if (!clean) continue
-    const remaining = Math.max(0, maxTotal - usedBytes)
-    if (remaining <= 0) {
-      results.push({ path: clean, isDir: false, error: 'skipped (context byte budget reached)' })
-      continue
-    }
-    const cap = Math.min(maxFile, remaining)
+  const sftpPromise =
+    opts.sessionKind === 'remote' && opts.ssh ? opts.ssh.getSftp(opts.sessionId).catch(() => null) : null
 
+  const readOne = async (clean: string): Promise<MentionedFileSnapshot> => {
     if (opts.sessionKind === 'local') {
       const base = opts.cwd?.trim() || process.cwd()
       const abs = isAbsolute(clean) ? clean : resolve(base, clean)
@@ -392,91 +462,119 @@ export async function readMentionedFiles(opts: {
             .slice(0, 120)
             .map((d) => `${d.name}${d.isDirectory() ? '/' : ''}`)
             .join('\n')
-          usedBytes += Buffer.byteLength(listing, 'utf8')
-          results.push({ path: clean, isDir: true, content: listing })
-          continue
+          return { path: clean, isDir: true, content: listing }
         }
         const fh = await fs.open(abs, 'r')
         try {
-          const buf = Buffer.alloc(cap + 1)
-          const { bytesRead } = await fh.read(buf, 0, cap + 1, 0)
+          const buf = Buffer.alloc(maxFile + 1)
+          const { bytesRead } = await fh.read(buf, 0, maxFile + 1, 0)
           const slice = buf.subarray(0, bytesRead)
           if (looksBinary(slice)) {
-            results.push({ path: clean, isDir: false, error: 'binary file (not inlined)' })
-            continue
+            return { path: clean, isDir: false, error: 'binary file (not inlined)' }
           }
-          const truncated = bytesRead > cap
-          const text = slice.subarray(0, cap).toString('utf8')
-          usedBytes += Buffer.byteLength(text, 'utf8')
-          results.push({ path: clean, isDir: false, content: text, truncated })
+          const truncated = bytesRead > maxFile
+          const text = slice.subarray(0, maxFile).toString('utf8')
+          return { path: clean, isDir: false, content: text, truncated }
         } finally {
           await fh.close()
         }
       } catch (err) {
-        results.push({
+        return {
           path: clean,
           isDir: false,
           error: err instanceof Error ? err.message : String(err)
-        })
-      }
-    } else {
-      if (!opts.ssh) {
-        results.push({ path: clean, isDir: false, error: 'SSH session unavailable' })
-        continue
-      }
-      const cwd = opts.cwd?.trim()
-      const ctx = opts.ssh.getContext(opts.sessionId)
-      const isWin = ctx?.os === 'windows' || isWindowsRemotePath(cwd ?? '') || isWindowsRemotePath(clean)
-      const target = isWin
-        ? toWindowsSftpPath(resolveWindowsRelative(cwd, clean))
-        : clean.startsWith('/')
-          ? clean
-          : cwd
-            ? posix.join(cwd, clean)
-            : clean
-      try {
-        const sftp = await opts.ssh.getSftp(opts.sessionId)
-        const stat = await new Promise<{ isDirectory: () => boolean }>((res, rej) =>
-          sftp.stat(target, (err, st) => (err ? rej(err) : res(st)))
-        )
-        if (stat.isDirectory()) {
-          const { listRemote } = await import('../ssh/sftp')
-          const listed = await listRemote(sftp, target)
-          const listing = listed.entries
-            .slice(0, 120)
-            .map((e) => `${e.name}${e.isDir ? '/' : ''}`)
-            .join('\n')
-          usedBytes += Buffer.byteLength(listing, 'utf8')
-          results.push({ path: clean, isDir: true, content: listing })
-          continue
         }
-        const { data, truncated } = await new Promise<{ data: Buffer; truncated: boolean }>(
-          (res, rej) => {
-            sftp.open(target, 'r', (openErr, handle) => {
-              if (openErr) return rej(openErr)
-              const buf = Buffer.alloc(cap + 1)
-              sftp.read(handle, buf, 0, cap + 1, 0, (readErr, bytesRead) => {
-                sftp.close(handle, () => undefined)
-                if (readErr) return rej(readErr)
-                res({ data: buf.subarray(0, bytesRead), truncated: bytesRead > cap })
-              })
+      }
+    }
+
+    if (!opts.ssh) {
+      return { path: clean, isDir: false, error: 'SSH session unavailable' }
+    }
+    const cwd = opts.cwd?.trim()
+    const ctx = opts.ssh.getContext(opts.sessionId)
+    const isWin = ctx?.os === 'windows' || isWindowsRemotePath(cwd ?? '') || isWindowsRemotePath(clean)
+    const target = isWin
+      ? toWindowsSftpPath(resolveWindowsRelative(cwd, clean))
+      : clean.startsWith('/')
+        ? clean
+        : cwd
+          ? posix.join(cwd, clean)
+          : clean
+    try {
+      const sftp = await sftpPromise
+      if (!sftp) return { path: clean, isDir: false, error: 'SFTP unavailable' }
+      const stat = await new Promise<{ isDirectory: () => boolean }>((res, rej) =>
+        sftp.stat(target, (err, st) => (err ? rej(err) : res(st)))
+      )
+      if (stat.isDirectory()) {
+        const { listRemote } = await import('../ssh/sftp')
+        const listed = await listRemote(sftp, target)
+        const listing = listed.entries
+          .slice(0, 120)
+          .map((e) => `${e.name}${e.isDir ? '/' : ''}`)
+          .join('\n')
+        return { path: clean, isDir: true, content: listing }
+      }
+      const { data, truncated } = await new Promise<{ data: Buffer; truncated: boolean }>(
+        (res, rej) => {
+          sftp.open(target, 'r', (openErr, handle) => {
+            if (openErr) return rej(openErr)
+            const buf = Buffer.alloc(maxFile + 1)
+            sftp.read(handle, buf, 0, maxFile + 1, 0, (readErr, bytesRead) => {
+              sftp.close(handle, () => undefined)
+              if (readErr) return rej(readErr)
+              res({ data: buf.subarray(0, bytesRead), truncated: bytesRead > maxFile })
             })
-          }
-        )
-        if (looksBinary(data)) {
-          results.push({ path: clean, isDir: false, error: 'binary file (not inlined)' })
-          continue
+          })
         }
-        const text = data.subarray(0, cap).toString('utf8')
-        usedBytes += Buffer.byteLength(text, 'utf8')
-        results.push({ path: clean, isDir: false, content: text, truncated })
-      } catch (err) {
-        results.push({
-          path: clean,
-          isDir: false,
-          error: err instanceof Error ? err.message : String(err)
-        })
+      )
+      if (looksBinary(data)) {
+        return { path: clean, isDir: false, error: 'binary file (not inlined)' }
       }
+      const text = data.subarray(0, maxFile).toString('utf8')
+      return { path: clean, isDir: false, content: text, truncated }
+    } catch (err) {
+      return {
+        path: clean,
+        isDir: false,
+        error: err instanceof Error ? err.message : String(err)
+      }
+    }
+  }
+
+  // Read up to 6 mentioned files concurrently, then apply the total byte budget in order.
+  const rawResults = new Array<MentionedFileSnapshot>(cleaned.length)
+  let next = 0
+  const workers = Math.min(6, cleaned.length)
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (next < cleaned.length) {
+        const i = next++
+        rawResults[i] = await readOne(cleaned[i])
+      }
+    })
+  )
+
+  let usedBytes = 0
+  const results: MentionedFileSnapshot[] = []
+  for (const item of rawResults) {
+    if (item.error || item.content === undefined) {
+      results.push(item)
+      continue
+    }
+    const remaining = maxTotal - usedBytes
+    if (remaining <= 0) {
+      results.push({ path: item.path, isDir: false, error: 'skipped (context byte budget reached)' })
+      continue
+    }
+    const bytes = Buffer.byteLength(item.content, 'utf8')
+    if (bytes <= remaining) {
+      usedBytes += bytes
+      results.push(item)
+    } else {
+      const sliced = Buffer.from(item.content, 'utf8').subarray(0, remaining).toString('utf8')
+      usedBytes = maxTotal
+      results.push({ ...item, content: sliced, truncated: true })
     }
   }
 

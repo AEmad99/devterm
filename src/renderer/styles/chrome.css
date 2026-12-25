@@ -726,7 +726,7 @@
   border: 1px solid var(--accent);
   border-radius: 2px;
   pointer-events: none;
-  transition: all 0.06s ease;
+  transition: left 0.06s ease, top 0.06s ease, width 0.06s ease, height 0.06s ease, opacity 0.06s ease;
 }
 .split-handle {
   position: absolute;

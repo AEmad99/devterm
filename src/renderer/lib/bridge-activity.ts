@@ -28,11 +28,16 @@ export interface BridgeActivityFeed {
  * The returned `entries` is sorted oldest → newest (chronological), so a
  * flat list with no further sort in the panel is correct.
  */
-export function useBridgeActivity(sessionId: string): BridgeActivityFeed {
+export function useBridgeActivity(sessionId: string, enabled = true): BridgeActivityFeed {
   const [entries, setEntries] = useState<BridgeActivityEntry[]>([])
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(enabled)
 
   useEffect(() => {
+    if (!enabled) {
+      setEntries([])
+      setLoading(false)
+      return
+    }
     let cancelled = false
     setEntries([])
     setLoading(true)
@@ -75,7 +80,7 @@ export function useBridgeActivity(sessionId: string): BridgeActivityFeed {
       cancelled = true
       dispose()
     }
-  }, [sessionId])
+  }, [sessionId, enabled])
 
   return {
     entries,

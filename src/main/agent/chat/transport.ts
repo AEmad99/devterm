@@ -66,8 +66,47 @@ function mergeNoProxy(base: NodeJS.ProcessEnv): Record<string, string> {
 }
 
 /**
+ * Escape a single argument for `cmd.exe /d /s /c "..."` so spaces, quotes,
+ * percent variables, and shell metacharacters (`& | < > ^ ( ) !`) cannot break
+ * Windows `.cmd` / `.bat` CLI shims (`codex.cmd`, `cursor-agent.cmd`, `muse.cmd`).
+ */
+export function quoteWindowsCmdArg(arg: string): string {
+  const clean = arg.replace(/\r?\n/g, ' ')
+  if (!clean) return '""'
+  // Escape backslashes preceding quotes, double internal quotes, and guard `%`
+  // from cmd.exe environment expansion.
+  let out = '"'
+  let backslashes = 0
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i]
+    if (ch === '\\') {
+      backslashes++
+    } else if (ch === '"') {
+      out += '\\'.repeat(backslashes * 2 + 1) + '"'
+      backslashes = 0
+    } else if (ch === '%') {
+      out += '\\'.repeat(backslashes) + '%%'
+      backslashes = 0
+    } else {
+      out += '\\'.repeat(backslashes) + ch
+      backslashes = 0
+    }
+  }
+  out += '\\'.repeat(backslashes * 2) + '"'
+  return out
+}
+
+/** Build a complete `cmd.exe /d /s /c` command string for a Windows batch shim. */
+export function buildWindowsCmdLine(bin: string, args: string[]): string {
+  const quotedBin = `"${bin.replace(/"/g, '')}"`
+  const parts = [quotedBin, ...args.map(quoteWindowsCmdArg)]
+  // Outer quotes are stripped by `cmd.exe /s /c`, preserving inner quoted args verbatim.
+  return `"${parts.join(' ')}"`
+}
+
+/**
  * Spawn a local child process with clean piped stdin/stdout/stderr (no PTY).
- * Handles Windows `.cmd` / `.bat` shims without shell interpolation bugs.
+ * Handles Windows `.cmd` / `.bat` shims safely without shell metacharacter corruption.
  */
 export function spawnLocalChatProcess(
   opts: {
@@ -80,13 +119,24 @@ export function spawnLocalChatProcess(
 ): ChatProcessHandle {
   const env = mergeNoProxy({ ...process.env, ...opts.env })
   const isWinBatch = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(opts.bin)
-  const child = spawn(opts.bin, opts.args, {
-    cwd: opts.cwd,
-    env,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    windowsHide: true,
-    shell: isWinBatch
-  })
+  const child = isWinBatch
+    ? spawn(
+        process.env.ComSpec || 'cmd.exe',
+        ['/d', '/s', '/c', buildWindowsCmdLine(opts.bin, opts.args)],
+        {
+          cwd: opts.cwd,
+          env,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+          windowsVerbatimArguments: true
+        }
+      )
+    : spawn(opts.bin, opts.args, {
+        cwd: opts.cwd,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true
+      })
 
   const outDec = new TextDecoder('utf-8')
   const errDec = new TextDecoder('utf-8')
@@ -170,9 +220,17 @@ export function buildRemoteChatShellCommand(opts: {
   bin: string
   fallbackBin?: string
   args: string[]
+  env?: Record<string, string>
 }): string {
   if (opts.os === 'windows') {
     const psParts: string[] = ['[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;']
+    if (opts.env) {
+      for (const [k, v] of Object.entries(opts.env)) {
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) {
+          psParts.push(`$env:${k} = ${psQuote(v)};`)
+        }
+      }
+    }
     if (opts.cwd?.trim()) {
       psParts.push(
         `Set-Location -LiteralPath ${psQuote(opts.cwd.trim())} -ErrorAction SilentlyContinue;`
@@ -196,6 +254,13 @@ export function buildRemoteChatShellCommand(opts: {
     'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$HOME/.opencode/bin:$HOME/.grok/bin:$HOME/.pi/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
     'if [ -d "$HOME/.nvm/versions/node" ]; then _dt_nvm=$(ls -1d "$HOME/.nvm/versions/node"/*/bin 2>/dev/null | sort -V | tail -n 1); [ -n "$_dt_nvm" ] && export PATH="$_dt_nvm:$PATH"; fi'
   ]
+  if (opts.env) {
+    for (const [k, v] of Object.entries(opts.env)) {
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) {
+        lines.push(`export ${k}=${shQuote(v)}`)
+      }
+    }
+  }
   if (opts.cwd?.trim()) {
     lines.push(`cd ${shQuote(opts.cwd.trim())} 2>/dev/null || true`)
   }

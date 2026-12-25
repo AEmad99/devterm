@@ -153,8 +153,7 @@ function notARepo(): GitStatus {
 /** Spawn `git` for a local working tree. Resolves to the parsed `GitStatus`. */
 function runLocalGit(path: string): Promise<GitStatus> {
   return new Promise((resolve) => {
-    let stdout = ''
-    let stderr = ''
+    const outChunks: Buffer[] = []
     let settled = false
     const finish = (s: GitStatus) => {
       if (settled) return
@@ -170,13 +169,14 @@ function runLocalGit(path: string): Promise<GitStatus> {
       // `git` not on PATH — treat as "not a repo" so the tree renders normally.
       return finish(notARepo())
     }
-    proc.stdout?.on('data', (d: Buffer) => (stdout += d.toString()))
-    proc.stderr?.on('data', (d: Buffer) => (stderr += d.toString()))
+    proc.stdout?.on('data', (d: Buffer) => outChunks.push(d))
+    proc.stderr?.resume()
     proc.on('error', () => finish(notARepo()))
     proc.on('close', (code) => {
       // `not a git repository` is exit code 128 with that exact stderr — the
       // most common case we want to swallow without it being an error.
       if (code !== 0) return finish(notARepo())
+      const stdout = outChunks.length > 0 ? Buffer.concat(outChunks).toString('utf8') : ''
       finish(parsePorcelain(stdout))
     })
   })
@@ -189,6 +189,7 @@ function parsePorcelain(stdout: string): GitStatus {
   let ahead = -1
   let behind = -1
   const entries: Record<string, GitFileStatus> = {}
+  let entryCount = 0
   let truncated = false
   for (const raw of lines) {
     if (!raw) continue
@@ -199,12 +200,17 @@ function parsePorcelain(stdout: string): GitStatus {
       behind = h.behind
       continue
     }
-    if (Object.keys(entries).length >= MAX_ENTRIES) {
+    if (entryCount >= MAX_ENTRIES) {
       truncated = true
-      continue
+      break
     }
     const parsed = parsePorcelainLine(raw)
-    if (parsed) entries[parsed.relPath] = parsed.status
+    if (parsed) {
+      if (!Object.prototype.hasOwnProperty.call(entries, parsed.relPath)) {
+        entryCount++
+      }
+      entries[parsed.relPath] = parsed.status
+    }
   }
   return buildStatus({ branch, ahead, behind, entries, truncated })
 }
@@ -238,7 +244,7 @@ export async function gitStatusRemote(
 /** Run a `git diff -- <file>` against a working tree. Read-only — no write ops. */
 export function gitDiffLocal(path: string, file: string): Promise<string> {
   return new Promise((resolve) => {
-    let stdout = ''
+    const outChunks: Buffer[] = []
     let settled = false
     const finish = (s: string) => {
       if (settled) return
@@ -251,9 +257,11 @@ export function gitDiffLocal(path: string, file: string): Promise<string> {
     } catch {
       return finish('')
     }
-    proc.stdout?.on('data', (d: Buffer) => (stdout += d.toString()))
+    proc.stdout?.on('data', (d: Buffer) => outChunks.push(d))
     proc.on('error', () => finish(''))
-    proc.on('close', () => finish(stdout))
+    proc.on('close', () =>
+      finish(outChunks.length > 0 ? Buffer.concat(outChunks).toString('utf8') : '')
+    )
   })
 }
 
@@ -327,8 +335,10 @@ function runLocalGitCmd(
   timeoutMs = DEFAULT_TIMEOUT_MS
 ): Promise<GitCommandResult> {
   return new Promise((resolve) => {
-    let stdout = ''
-    let stderr = ''
+    const outChunks: Buffer[] = []
+    const errChunks: Buffer[] = []
+    const decodeOut = () => (outChunks.length > 0 ? Buffer.concat(outChunks).toString('utf8') : '')
+    const decodeErr = () => (errChunks.length > 0 ? Buffer.concat(errChunks).toString('utf8') : '')
     let settled = false
     const finish = (r: GitCommandResult) => {
       if (settled) return
@@ -352,23 +362,30 @@ function runLocalGitCmd(
     const timer = setTimeout(() => {
       timedOut = true
       proc?.kill()
-      finish({ ok: false, code: null, stdout, stderr, timedOut: true })
+      finish({ ok: false, code: null, stdout: decodeOut(), stderr: decodeErr(), timedOut: true })
     }, timeoutMs)
-    proc.stdout?.on('data', (d: Buffer) => (stdout += d.toString()))
-    proc.stderr?.on('data', (d: Buffer) => (stderr += d.toString()))
+    proc.stdout?.on('data', (d: Buffer) => outChunks.push(d))
+    proc.stderr?.on('data', (d: Buffer) => errChunks.push(d))
     proc.on('error', () => {
       clearTimeout(timer)
+      const stderr = decodeErr()
       finish({
         ok: false,
         code: null,
-        stdout,
+        stdout: decodeOut(),
         stderr: stderr || 'git spawn failed',
         timedOut: false
       })
     })
     proc.on('close', (code) => {
       clearTimeout(timer)
-      finish({ ok: code === 0, code: code ?? null, stdout, stderr, timedOut })
+      finish({
+        ok: code === 0,
+        code: code ?? null,
+        stdout: decodeOut(),
+        stderr: decodeErr(),
+        timedOut
+      })
     })
   })
 }

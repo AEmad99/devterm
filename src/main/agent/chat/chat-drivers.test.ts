@@ -3,7 +3,14 @@ import { describe, it } from 'node:test'
 import { AcpClient, formatAcpToolLabel, type AcpCatalogUpdate } from './acp-client'
 import { PiRpcClient } from './pi-rpc'
 import { StreamJsonTurnParser } from './stream-json'
-import { buildRemoteChatShellCommand, createLineSplitter } from './transport'
+import {
+  buildRemoteChatShellCommand,
+  buildWindowsCmdLine,
+  createLineSplitter,
+  quoteWindowsCmdArg
+} from './transport'
+import { acpSubcommandArgs, buildStreamJsonSpec } from './manager'
+import { expandWorkflowSlashCommand } from './catalog'
 
 describe('chat/transport', () => {
   it('splits LF-delimited frames cleanly across chunks and preserves U+2028/U+2029', () => {
@@ -462,5 +469,150 @@ describe('StreamJsonTurnParser', () => {
     })
     muse.feedLine('Plain reply from Muse')
     assert.equal(museText, 'Plain reply from Muse\n')
+  })
+
+  it('parses Claude system/init catalog, Muse JSONL envelopes, and deduplicates Cursor assistant frames', () => {
+    let initModel = ''
+    const initCmds: string[] = []
+    const claude = new StreamJsonTurnParser('claude', {
+      onTextDelta: () => undefined,
+      onThinkingDelta: () => undefined,
+      onToolUpsert: () => undefined,
+      onCatalogUpdate: (u) => {
+        if (u.model) initModel = u.model
+        if (u.commands) initCmds.push(...u.commands.map((c) => c.name))
+      }
+    })
+    claude.feedLine(
+      JSON.stringify({
+        type: 'system',
+        subtype: 'init',
+        model: 'claude-opus-5-6',
+        slash_commands: ['/review', 'compact']
+      })
+    )
+    assert.equal(initModel, 'claude-opus-5-6')
+    assert.deepEqual(initCmds, ['review', 'compact'])
+
+    let museJsonText = ''
+    let museJsonThink = ''
+    const muse = new StreamJsonTurnParser('muse', {
+      onTextDelta: (d) => (museJsonText += d),
+      onThinkingDelta: (d) => (museJsonThink += d),
+      onToolUpsert: () => undefined
+    })
+    muse.feedLine(JSON.stringify({ type: 'run.reasoning.delta', payload: { delta: 'think ' } }))
+    muse.feedLine(JSON.stringify({ type: 'run.output.delta', payload: { delta: 'hello' } }))
+    assert.equal(museJsonThink, 'think ')
+    assert.equal(museJsonText, 'hello')
+
+    let cursorText = ''
+    const cursor = new StreamJsonTurnParser('cursor', {
+      onTextDelta: (d) => (cursorText += d),
+      onThinkingDelta: () => undefined,
+      onToolUpsert: () => undefined
+    })
+    cursor.feedLine(
+      JSON.stringify({
+        type: 'assistant',
+        model_call_id: 'mc1',
+        timestamp_ms: 1,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Hel' }] }
+      })
+    )
+    cursor.feedLine(
+      JSON.stringify({
+        type: 'assistant',
+        model_call_id: 'mc1',
+        timestamp_ms: 2,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'lo!' }] }
+      })
+    )
+    // Consolidated frame without timestamp_ms should not duplicate streamed deltas
+    cursor.feedLine(
+      JSON.stringify({
+        type: 'assistant',
+        model_call_id: 'mc1',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Hello!' }] }
+      })
+    )
+    assert.equal(cursorText, 'Hello!')
+  })
+})
+
+describe('chat CLI launch specs and Windows quoting', () => {
+  it('builds safe Windows cmd.exe command lines', () => {
+    assert.equal(quoteWindowsCmdArg('plain'), '"plain"')
+    assert.equal(quoteWindowsCmdArg('a b'), '"a b"')
+    assert.equal(quoteWindowsCmdArg('echo %PATH%'), '"echo %%PATH%%"')
+    const line = buildWindowsCmdLine('C:\\Program Files\\agent.cmd', ['--model', 'a & b'])
+    assert.equal(line, '""C:\\Program Files\\agent.cmd" "--model" "a & b""')
+  })
+
+  it('produces valid ACP subcommand args and stream-json specs for all external CLIs', () => {
+    assert.deepEqual(acpSubcommandArgs('grok'), ['--no-auto-update', 'agent', 'stdio'])
+    assert.deepEqual(acpSubcommandArgs('cursor'), ['acp'])
+
+    const claude = buildStreamJsonSpec({
+      kind: 'claude',
+      prompt: 'hi\nthere',
+      model: 'claude-opus-5-6',
+      effort: 'xhigh',
+      isLocalNative: true
+    })
+    assert.equal(claude.stdinPrompt, 'hi\nthere')
+    assert.ok(claude.args.includes('--effort'))
+    assert.equal(claude.args[claude.args.indexOf('--effort') + 1], 'max')
+
+    const codexResume = buildStreamJsonSpec({
+      kind: 'codex',
+      prompt: 'continue',
+      nativeSessionId: 'cx-123',
+      model: 'gpt-6.3-astra',
+      effort: 'xhigh',
+      isLocalNative: true
+    })
+    assert.equal(codexResume.stdinPrompt, 'continue')
+    assert.deepEqual(codexResume.args.slice(-3), ['resume', 'cx-123', '-'])
+
+    const grok = buildStreamJsonSpec({
+      kind: 'grok',
+      prompt: 'fix bug',
+      isLocalNative: true
+    })
+    assert.equal(grok.args[grok.args.indexOf('-p') + 1], 'fix bug')
+    assert.equal(grok.env?.GROK_FOLDER_TRUST, '0')
+
+    const kimi = buildStreamJsonSpec({
+      kind: 'kimi',
+      prompt: 'explain',
+      nativeSessionId: 'km-1',
+      isLocalNative: true
+    })
+    assert.ok(!kimi.args.includes('--print'))
+    assert.equal(kimi.args[kimi.args.indexOf('-p') + 1], 'explain')
+    assert.equal(kimi.args[kimi.args.indexOf('--session') + 1], 'km-1')
+
+    const agy = buildStreamJsonSpec({
+      kind: 'antigravity',
+      prompt: 'check',
+      isLocalNative: true
+    })
+    assert.equal(agy.args[agy.args.indexOf('--output-format') + 1], 'stream-json')
+
+    const muse = buildStreamJsonSpec({
+      kind: 'muse',
+      prompt: 'ship it',
+      isLocalNative: true
+    })
+    assert.ok(muse.args.includes('--json'))
+    assert.equal(muse.env?.MUSE_NO_AUTO_UPDATE, '1')
+  })
+
+  it('expands curated workflow slash commands cleanly', () => {
+    const expanded = expandWorkflowSlashCommand('review', 'src/main/index.ts', 'claude')
+    assert.ok(expanded)
+    assert.match(expanded!, /src\/main\/index\.ts/)
+    assert.equal(expandWorkflowSlashCommand('unknown-custom-cmd', '', 'claude'), null)
   })
 })

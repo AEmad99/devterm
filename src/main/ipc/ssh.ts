@@ -17,6 +17,32 @@ export function registerSshIpc(getWindow: () => BrowserWindow | null): SSHManage
     if (win && !win.isDestroyed()) win.webContents.send(channel, ...args)
   }
 
+  // Accumulate hibernated activity bytes per session and flush at most every 250ms.
+  const ACTIVITY_THROTTLE_MS = 250
+  const pendingActivity = new Map<string, { bytes: number; timer: NodeJS.Timeout }>()
+  const clearActivity = (id: string) => {
+    const entry = pendingActivity.get(id)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    pendingActivity.delete(id)
+  }
+  const pushActivity = (id: string, bytes: number) => {
+    const existing = pendingActivity.get(id)
+    if (existing) {
+      existing.bytes += bytes
+      return
+    }
+    const timer = setTimeout(() => {
+      const entry = pendingActivity.get(id)
+      pendingActivity.delete(id)
+      if (entry && entry.bytes > 0) {
+        send(`${IPC.terminalActivity}:${id}`, { bytes: entry.bytes })
+      }
+    }, ACTIVITY_THROTTLE_MS)
+    timer.unref?.()
+    pendingActivity.set(id, { bytes, timer })
+  }
+
   const sendData = makeCoalescer((id, data) => {
     const outputKey = outputStreamKey('ssh', id)
     globalOutputRings.append(outputKey, data)
@@ -30,9 +56,10 @@ export function registerSshIpc(getWindow: () => BrowserWindow | null): SSHManage
       /* search index miss — keep streaming */
     }
     if (globalOutputRings.isForwarding(outputKey)) {
+      clearActivity(id)
       send(`${IPC.sshData}:${id}`, data)
     } else {
-      send(`${IPC.terminalActivity}:${id}`, { bytes: Buffer.byteLength(data, 'utf8') })
+      pushActivity(id, Buffer.byteLength(data, 'utf8'))
     }
   })
   const manager = new SSHManager({
@@ -41,6 +68,7 @@ export function registerSshIpc(getWindow: () => BrowserWindow | null): SSHManage
       // Flush buffered shell output before the close event so the last bytes
       // can't arrive after the "connection closed" banner.
       sendData.flush(id)
+      clearActivity(id)
       // Drop the session's lines from the global search index so a closed
       // remote session doesn't keep surfacing stale hits in the search
       // modal. The renderer's live xterm buffer is the only place the
@@ -51,6 +79,7 @@ export function registerSshIpc(getWindow: () => BrowserWindow | null): SSHManage
     onStatus: (id, status: SSHStatus) => send(`${IPC.sshStatus}:${id}`, status),
     onDispose: (id) => {
       sendData.flush(id)
+      clearActivity(id)
       globalOutputRings.remove(outputStreamKey('ssh', id))
     }
   })
@@ -71,6 +100,7 @@ export function registerSshIpc(getWindow: () => BrowserWindow | null): SSHManage
   )
   ipcMain.on(IPC.sshDisconnect, (_e, id: string) => {
     sendData.flush(id)
+    clearActivity(id)
     globalOutputRings.remove(outputStreamKey('ssh', id))
     manager.disconnect(id)
   })

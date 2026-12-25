@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import TerminalView from './TerminalView'
 import RemoteSessionView from './RemoteSessionView'
 import LocalSessionView from './LocalSessionView'
-import BrowserPane from './BrowserPane'
 import { useSessions, type Session } from '../../store/sessions'
 import { useEditors } from '../../store/editors'
 import { useSettings } from '../../store/settings'
+
+const BrowserPane = lazy(() => import('./BrowserPane'))
 import {
   useLayout,
   computeLayout,
@@ -114,7 +115,25 @@ export default function TerminalLayout({
   const equalize = useLayout((s) => s.equalize)
   const editorBlur = useEditors((s) => s.blur)
   const editorCloseForSession = useEditors((s) => s.closeForSession)
-  const editorDocs = useEditors((s) => s.docs)
+  const dirtyEditorScopeKey = useEditors((s) => {
+    let hasLocal = false
+    let remoteIds: string[] | null = null
+    for (let i = 0; i < s.docs.length; i++) {
+      const doc = s.docs[i]
+      if (doc.state !== 'ready') continue
+      const isDirty = Boolean(doc.dirty ?? doc.content !== doc.savedContent)
+      if (!isDirty) continue
+      if (doc.scope === 'local') {
+        hasLocal = true
+      } else if (doc.sessionId) {
+        if (!remoteIds) remoteIds = []
+        if (!remoteIds.includes(doc.sessionId)) remoteIds.push(doc.sessionId)
+      }
+    }
+    if (!hasLocal && !remoteIds) return ''
+    if (remoteIds) remoteIds.sort()
+    return `${hasLocal ? 'L' : ''}|${remoteIds ? remoteIds.join(',') : ''}`
+  })
   const inactivePaneDimming = useSettings((s) => s.inactivePaneDimming)
   const hibernateEnabled = useSettings((s) => s.hibernateEnabled)
   const hibernateAfterMs = useSettings((s) => s.hibernateAfterMs)
@@ -134,14 +153,12 @@ export default function TerminalLayout({
   useEffect(() => window.devterm.window.onTrayMode(setTrayHidden), [])
 
   const dirtyEditorFor = useCallback(
-    (sessionId: string) =>
-      editorDocs.some(
-        (doc) =>
-          doc.state === 'ready' &&
-          doc.content !== doc.savedContent &&
-          (doc.scope === 'local' || doc.sessionId === sessionId)
-      ),
-    [editorDocs]
+    (sessionId: string) => {
+      if (!dirtyEditorScopeKey) return false
+      if (dirtyEditorScopeKey.startsWith('L|')) return true
+      return dirtyEditorScopeKey.slice(1).split(',').includes(sessionId)
+    },
+    [dirtyEditorScopeKey]
   )
 
   // Hidden groups keep their React slots and process leases, but after a quiet
@@ -217,7 +234,7 @@ export default function TerminalLayout({
   }, [
     sessions,
     activeGroupId,
-    editorDocs,
+    dirtyEditorScopeKey,
     dirtyEditorFor,
     hibernateEnabled,
     hibernateAfterMs,
@@ -472,7 +489,9 @@ export default function TerminalLayout({
                 detail="The other terminals keep running. Try again reopens only this pane. A local shell here starts fresh; an SSH session stays connected."
               >
                 {s.kind === 'browser' ? (
-                  <BrowserPane session={s} />
+                  <Suspense fallback={null}>
+                    <BrowserPane session={s} />
+                  </Suspense>
                 ) : s.kind === 'remote' ? (
                   <RemoteSessionView session={s} hibernated={isHibernated} />
                 ) : s.kind === 'local' ? (

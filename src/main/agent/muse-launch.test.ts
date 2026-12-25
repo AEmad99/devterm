@@ -98,7 +98,7 @@ describe('Muse Code CLI launch', () => {
     assert.equal(museReasoningEffort('medium'), 'medium')
     assert.equal(museReasoningEffort('high'), 'high')
     assert.equal(museReasoningEffort('max'), 'max')
-    assert.equal(museReasoningEffort('ultra'), undefined)
+    assert.equal(museReasoningEffort('ultra'), 'ultra')
 
     const spec = await prepareMuseLaunch(
       'host briefing',

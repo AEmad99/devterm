@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { FileContent } from '@shared/types'
-import { isMarkdownName, nextMarkdownPreviewMode } from '../lib/markdown-preview'
+import { isMarkdownName, nextMarkdownPreviewMode } from '../lib/markdown-meta'
+import { getEditorView } from '../lib/editor-registry'
 
 export type EditorScope = 'local' | 'remote'
 export type MarkdownPreviewMode = 'edit' | 'side' | 'preview'
@@ -16,10 +17,12 @@ export interface EditorDoc {
   name: string
   state: 'loading' | 'ready' | 'error'
   error?: string
-  /** Current editor text (LF-normalized). */
+  /** Current editor text (LF-normalized; synced debounced during typing, flushed on save/unmount). */
   content: string
-  /** Last-saved text (LF-normalized) — dirty = content !== savedContent. */
+  /** Last-saved text (LF-normalized). */
   savedContent: string
+  /** Instant dirty flag updated synchronously before debounced content sync. */
+  dirty?: boolean
   /** Original EOL style, reapplied on save. */
   eol: '\n' | '\r\n'
   mtimeMs: number
@@ -53,10 +56,14 @@ function read(t: OpenTarget): Promise<FileContent> {
     : window.devterm.fs.readFile(t.path)
 }
 
-function write(doc: EditorDoc, content: string): Promise<{ mtimeMs: number; size: number }> {
+function write(
+  doc: EditorDoc,
+  content: string,
+  expectedMtimeMs?: number
+): Promise<{ mtimeMs: number; size: number }> {
   return doc.scope === 'remote'
-    ? window.devterm.sftp.writeFile(doc.sessionId!, doc.path, content)
-    : window.devterm.fs.writeFile(doc.path, content)
+    ? window.devterm.sftp.writeFile(doc.sessionId!, doc.path, content, expectedMtimeMs)
+    : window.devterm.fs.writeFile(doc.path, content, expectedMtimeMs)
 }
 
 interface EditorState {
@@ -69,6 +76,7 @@ interface EditorState {
   setActive: (id: string) => void
   /** Hand focus back to the session view (e.g. a terminal tab was clicked). */
   blur: () => void
+  setDirty: (id: string, dirty: boolean) => void
   setContent: (id: string, content: string) => void
   setPreviewMode: (id: string, mode: MarkdownPreviewMode) => void
   /** Cycle Edit → Side → Preview for Markdown docs; no-op otherwise. */
@@ -99,6 +107,7 @@ export const useEditors = create<EditorState>((set, get) => ({
       state: 'loading',
       content: '',
       savedContent: '',
+      dirty: false,
       eol: '\n',
       mtimeMs: 0,
       saving: false,
@@ -116,6 +125,7 @@ export const useEditors = create<EditorState>((set, get) => ({
                   state: 'ready',
                   content,
                   savedContent: content,
+                  dirty: false,
                   eol: fc.eol,
                   mtimeMs: fc.mtimeMs
                 }
@@ -147,8 +157,19 @@ export const useEditors = create<EditorState>((set, get) => ({
   setActive: (id) => set({ activeId: id, focused: true }),
   blur: () => set({ focused: false }),
 
+  setDirty: (id, dirty) =>
+    set((s) => {
+      const doc = s.docs.find((d) => d.id === id)
+      if (!doc || Boolean(doc.dirty) === dirty) return s
+      return { docs: s.docs.map((d) => (d.id === id ? { ...d, dirty } : d)) }
+    }),
+
   setContent: (id, content) =>
-    set((s) => ({ docs: s.docs.map((d) => (d.id === id ? { ...d, content } : d)) })),
+    set((s) => ({
+      docs: s.docs.map((d) =>
+        d.id === id ? { ...d, content, dirty: content !== d.savedContent } : d
+      )
+    })),
 
   setPreviewMode: (id, mode) =>
     set((s) => ({ docs: s.docs.map((d) => (d.id === id ? { ...d, previewMode: mode } : d)) })),
@@ -162,41 +183,30 @@ export const useEditors = create<EditorState>((set, get) => ({
   save: async (id) => {
     const doc = get().docs.find((d) => d.id === id)
     if (!doc || doc.state !== 'ready' || doc.saving) return
-    if (doc.content === doc.savedContent) return
-    set((s) => ({ docs: s.docs.map((d) => (d.id === id ? { ...d, saving: true } : d)) }))
-    const onDisk = doc.eol === '\r\n' ? doc.content.replace(/\n/g, '\r\n') : doc.content
+    // Flush live CodeMirror content immediately in case the debounced sync hasn't fired yet.
+    const liveView = getEditorView(id)
+    const latestContent = liveView ? liveView.state.doc.toString() : doc.content
+    if (latestContent === doc.savedContent) {
+      if (doc.dirty) get().setDirty(id, false)
+      return
+    }
+    set((s) => ({
+      docs: s.docs.map((d) => (d.id === id ? { ...d, content: latestContent, saving: true } : d))
+    }))
+    const onDisk = doc.eol === '\r\n' ? latestContent.replace(/\n/g, '\r\n') : latestContent
     try {
-      // External-modification guard: no stat IPC exists, so re-read the file and
-      // compare mtime against what we loaded. If the read fails we can't verify
-      // — fall through and write (same behavior as before this guard).
-      let freshMtime: number | null = null
-      try {
-        freshMtime = (await read(doc)).mtimeMs
-      } catch {
-        freshMtime = null
-      }
-      if (freshMtime !== null && doc.mtimeMs !== 0 && freshMtime !== doc.mtimeMs) {
-        set((s) => ({
-          docs: s.docs.map((d) =>
-            d.id === id
-              ? {
-                  ...d,
-                  saving: false,
-                  error: 'file changed on disk since it was opened — not overwritten'
-                }
-              : d
-          )
-        }))
-        return
-      }
-      const res = await write(doc, onDisk)
+      // Stat-based optimistic concurrency check inside the main-process writeFile handler
+      // avoids re-reading the entire file contents over disk/SFTP on every Ctrl+S.
+      const res = await write(doc, onDisk, doc.mtimeMs || undefined)
       set((s) => ({
         docs: s.docs.map((d) =>
           d.id === id
             ? {
                 ...d,
                 saving: false,
-                savedContent: d.content,
+                content: latestContent,
+                savedContent: latestContent,
+                dirty: d.content !== latestContent,
                 mtimeMs: res.mtimeMs,
                 error: undefined
               }

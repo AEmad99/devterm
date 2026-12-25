@@ -373,9 +373,10 @@ export default function FileExplorer() {
         <button
           className="icon-btn"
           title="Mention selected file in Agent Chat (@)"
-          disabled={!sel || !sessionId}
+          disabled={!sel || !active?.id || active.kind === 'browser'}
           onClick={() => {
-            if (!sel || !sessionId) return
+            const targetId = active?.id
+            if (!sel || !targetId || active?.kind === 'browser') return
             const root = strip(listing?.path ?? '')
             let rel = sel.path
             if (root && sel.path.startsWith(root)) {
@@ -387,12 +388,12 @@ export default function FileExplorer() {
               settings.setAgentPreferences({ surfaceMode: 'chat' })
             }
             if (!active?.agentUiMode) {
-              void setAgentUiMode(sessionId, 'docked')
+              void setAgentUiMode(targetId, 'docked')
             }
-            if (!pushChatMention(sessionId, { path: mentionPath, isDir: sel.isDir })) {
-              // If the Chat pane just mounted, retry on the next animation frame.
+            if (!pushChatMention(targetId, { path: mentionPath, isDir: sel.isDir })) {
+              // If the Chat pane just mounted, retry on the next tick.
               window.setTimeout(() => {
-                pushChatMention(sessionId, { path: mentionPath, isDir: sel.isDir })
+                pushChatMention(targetId, { path: mentionPath, isDir: sel.isDir })
               }, 120)
             }
           }}
@@ -495,6 +496,8 @@ export default function FileExplorer() {
             onActivateDir={(e) => load(e.path)}
             sort={sort}
             filterQuery={filter}
+            gitStatus={gitStatus ?? undefined}
+            onRequestDiff={requestDiff}
           />
         )}
         {listing && listing.entries.length === 0 && <div className="explorer-empty">(empty)</div>}

@@ -82,14 +82,20 @@ function shouldMirrorFile(rel, target) {
   if (
     base.endsWith('.map') ||
     base.endsWith('.md') ||
-    base.endsWith('.d.ts') ||
-    base.endsWith('.d.mts') ||
-    base.endsWith('.d.cts')
+    base.endsWith('.ts') ||
+    base.endsWith('.mts') ||
+    base.endsWith('.cts') ||
+    base.endsWith('.tsbuildinfo') ||
+    base.endsWith('.rs') ||
+    base.endsWith('.c') ||
+    base.endsWith('.h')
   ) {
     return false
   }
   const esbuild = rel.match(/(?:^|\/)@esbuild\/([^/]+)/)
   if (esbuild && target && esbuild[1] !== target) return false
+  const clipboard = rel.match(/(?:^|\/)@mariozechner\/clipboard-([^/]+)/)
+  if (clipboard && target && !clipboard[1].startsWith(target)) return false
   return true
 }
 

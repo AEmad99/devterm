@@ -11,7 +11,6 @@ import {
 import { homedir, tmpdir } from 'os'
 import { join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
-import type { AgentEffort } from '@shared/types'
 import type { AgentLaunchExtras, AgentLaunchSpec } from './launch'
 import {
   commonPosixBinDirs,
@@ -44,12 +43,17 @@ function copyIfNewer(src: string, dest: string): void {
 
 /** Map DevTerm's user-facing effort names to Codex's reasoning values. */
 export function codexReasoningEffort(value: unknown): string | undefined {
-  const effort = value as AgentEffort | undefined
-  switch (effort) {
+  if (typeof value !== 'string') return undefined
+  switch (value.trim().toLowerCase()) {
+    case 'none':
+    case 'off':
+      return 'none'
+    case 'minimal':
     case 'low':
     case 'medium':
     case 'high':
-      return effort
+    case 'xhigh':
+      return value.trim().toLowerCase()
     case 'max':
       return 'xhigh'
     default:

@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from 'os'
 import { dirname, join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
-import type { AgentEffort } from '@shared/types'
 import type { AgentLaunchExtras, AgentLaunchSpec } from './launch'
 import {
   commonPosixBinDirs,
@@ -14,10 +13,12 @@ import {
 import { buildAntigravityMd } from './context'
 import { scrubJsonMcpEntry } from './workspace-dirs'
 
-/** Map DevTerm effort levels onto agy's `--effort` (low | medium | high). */
-export function antigravityEffort(value: unknown): AgentEffort | undefined {
-  if (value === 'max') return 'high'
-  return value === 'low' || value === 'medium' || value === 'high' ? value : undefined
+/** Map DevTerm effort levels onto agy's `--effort` (low | medium | high | xhigh). */
+export function antigravityEffort(value: unknown): 'low' | 'medium' | 'high' | 'xhigh' | undefined {
+  if (typeof value !== 'string') return undefined
+  const v = value.trim().toLowerCase()
+  if (v === 'max' || v === 'xhigh') return 'xhigh'
+  return v === 'low' || v === 'medium' || v === 'high' ? v : undefined
 }
 
 /**

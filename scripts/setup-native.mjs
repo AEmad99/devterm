@@ -302,10 +302,10 @@ if (haveNodeVersion === wantNodeVersion) {
   const artifacts = {
     'win-x64': { ext: 'zip', bin: 'node.exe' },
     'win-arm64': { ext: 'zip', bin: 'node.exe' },
-    'darwin-x64': { ext: 'tar.gz', bin: 'node' },
-    'darwin-arm64': { ext: 'tar.gz', bin: 'node' },
-    'linux-x64': { ext: 'tar.xz', bin: 'node' },
-    'linux-arm64': { ext: 'tar.xz', bin: 'node' }
+    'darwin-x64': { ext: 'tar.gz', bin: 'bin/node' },
+    'darwin-arm64': { ext: 'tar.gz', bin: 'bin/node' },
+    'linux-x64': { ext: 'tar.xz', bin: 'bin/node' },
+    'linux-arm64': { ext: 'tar.xz', bin: 'bin/node' }
   }
   const spec = artifacts[platKey]
   if (!spec) {

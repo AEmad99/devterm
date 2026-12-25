@@ -9,7 +9,7 @@ import { useSessions } from '../../store/sessions'
 import { sendTerminalInput } from '../../lib/terms'
 import { askAgentAboutSelection } from '../../lib/agent-selection'
 import { getEditorView, registerEditorView, unregisterEditorView } from '../../lib/editor-registry'
-import { isMarkdownName } from '../../lib/markdown-preview'
+import { isMarkdownName } from '../../lib/markdown-meta'
 import { IconLocal, IconRemote, IconTerminals } from '../common/Icons'
 import MarkdownPreview from './MarkdownPreview'
 
@@ -73,7 +73,8 @@ export default function EditorView() {
   }, [activeDocId, sourceHidden])
 
   if (!active) return null
-  const dirty = active.state === 'ready' && active.content !== active.savedContent
+  const dirty =
+    active.state === 'ready' && Boolean(active.dirty ?? active.content !== active.savedContent)
 
   const runInTerminal = () => {
     if (active.state !== 'ready' || !activeSession) return
@@ -234,16 +235,30 @@ export default function EditorView() {
 function CodeMirror({ doc }: { doc: EditorDoc }) {
   const host = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<CMView | null>(null)
+  const setDirty = useEditors((s) => s.setDirty)
   const setContent = useEditors((s) => s.setContent)
   const save = useEditors((s) => s.save)
 
   // Stable callbacks for the CM extensions (which are built once on mount).
-  const cb = useRef({ id: doc.id, setContent, save })
-  cb.current = { id: doc.id, setContent, save }
+  const cb = useRef({ id: doc.id, setDirty, setContent, save })
+  cb.current = { id: doc.id, setDirty, setContent, save }
 
   useEffect(() => {
     if (!host.current) return
     let disposed = false
+    let syncTimer: number | null = null
+    let pendingSync = false
+
+    const flushSync = () => {
+      if (syncTimer !== null) {
+        window.clearTimeout(syncTimer)
+        syncTimer = null
+      }
+      if (!pendingSync || !viewRef.current) return
+      pendingSync = false
+      cb.current.setContent(cb.current.id, viewRef.current.state.doc.toString())
+    }
+
     const extensions: Extension[] = [
       basicSetup,
       oneDark,
@@ -253,13 +268,18 @@ function CodeMirror({ doc }: { doc: EditorDoc }) {
           key: 'Mod-s',
           preventDefault: true,
           run: () => {
+            flushSync()
             void cb.current.save(cb.current.id)
             return true
           }
         }
       ]),
       CMView.updateListener.of((u) => {
-        if (u.docChanged) cb.current.setContent(cb.current.id, u.state.doc.toString())
+        if (!u.docChanged) return
+        cb.current.setDirty(cb.current.id, true)
+        pendingSync = true
+        if (syncTimer !== null) window.clearTimeout(syncTimer)
+        syncTimer = window.setTimeout(flushSync, 180)
       })
     ]
     const view = new CMView({
@@ -269,23 +289,19 @@ function CodeMirror({ doc }: { doc: EditorDoc }) {
     viewRef.current = view
     registerEditorView(doc.id, view)
     view.focus()
-    // Language parsers are the largest part of the renderer. Load the local
-    // grammar pack only after an editor exists so terminal-first startup never
-    // downloads/parses dozens of CodeMirror languages. The editor remains
-    // usable as plain text during the short local chunk load.
+    // Load only the single language grammar needed for this file on demand.
     void import('../../lib/cm-languages')
-      .then(({ languageFor }) => {
-        if (disposed) return
-        const language = languageFor(doc.name)
-        if (language.length > 0) {
-          view.dispatch({ effects: StateEffect.appendConfig.of(language) })
-        }
+      .then(({ loadLanguageFor }) => loadLanguageFor(doc.name))
+      .then((language) => {
+        if (disposed || language.length === 0) return
+        view.dispatch({ effects: StateEffect.appendConfig.of(language) })
       })
       .catch(() => {
         /* plain-text editing remains fully functional */
       })
     return () => {
       disposed = true
+      flushSync()
       unregisterEditorView(doc.id)
       view.destroy()
       viewRef.current = null

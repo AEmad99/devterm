@@ -119,10 +119,31 @@ interface Keyish {
   key: string
 }
 
+const resolvedHotkeysCache = new WeakMap<
+  Partial<Record<HotkeyId, { mod?: boolean; shift?: boolean; alt?: boolean; key: string }>>,
+  Hotkey[]
+>()
+const matchIndexCache = new WeakMap<Hotkey[], Map<string, HotkeyId>>()
+
+function buildMatchIndex(hotkeys: Hotkey[]): Map<string, HotkeyId> {
+  const cached = matchIndexCache.get(hotkeys)
+  if (cached) return cached
+  const map = new Map<string, HotkeyId>()
+  for (let i = 0; i < hotkeys.length; i++) {
+    const h = hotkeys[i]
+    const k = `${h.mod ? 1 : 0}${h.shift ? 1 : 0}${h.alt ? 1 : 0}:${h.key}`
+    if (!map.has(k)) map.set(k, h.id)
+  }
+  matchIndexCache.set(hotkeys, map)
+  return map
+}
+
 /** Build the effective hotkey list by layering custom overrides onto defaults. */
 export function resolveHotkeys(
   custom: Partial<Record<HotkeyId, { mod?: boolean; shift?: boolean; alt?: boolean; key: string }>>
 ): Hotkey[] {
+  const cached = resolvedHotkeysCache.get(custom)
+  if (cached) return cached
   const byId = new Map<HotkeyId, Hotkey>(HOTKEYS.map((h) => [h.id, h]))
   for (const [id, combo] of Object.entries(custom) as [
     HotkeyId,
@@ -132,24 +153,17 @@ export function resolveHotkeys(
     if (!base) continue
     byId.set(id, { ...base, mod: combo.mod, shift: combo.shift, alt: combo.alt, key: combo.key })
   }
-  return Array.from(byId.values())
+  const result = Array.from(byId.values())
+  resolvedHotkeysCache.set(custom, result)
+  return result
 }
 
 /** Return the id of the hotkey this event matches against the provided list, or null. */
 export function matchHotkey(e: Keyish, hotkeys: Hotkey[] = HOTKEYS): HotkeyId | null {
   const mod = e.ctrlKey || e.metaKey
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
-  for (const h of hotkeys) {
-    if (
-      Boolean(h.mod) === mod &&
-      Boolean(h.shift) === e.shiftKey &&
-      Boolean(h.alt) === e.altKey &&
-      h.key === key
-    ) {
-      return h.id
-    }
-  }
-  return null
+  const lookup = `${mod ? 1 : 0}${e.shiftKey ? 1 : 0}${e.altKey ? 1 : 0}:${key}`
+  return buildMatchIndex(hotkeys).get(lookup) ?? null
 }
 
 /** Convert a raw keydown event into a hotkey combo descriptor. Ignores bare modifiers. */

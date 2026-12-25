@@ -52,7 +52,9 @@ export function registerFileIpc(
   ipcMain.handle(IPC.fsRename, (_e, from: string, to: string) => renameLocal(from, to))
   ipcMain.handle(IPC.fsDelete, (_e, p: string) => deleteLocal(p))
   ipcMain.handle(IPC.fsReadFile, (_e, p: string) => readFileLocal(p))
-  ipcMain.handle(IPC.fsWriteFile, (_e, p: string, content: string) => writeFileLocal(p, content))
+  ipcMain.handle(IPC.fsWriteFile, (_e, p: string, content: string, expectedMtimeMs?: number) =>
+    writeFileLocal(p, content, expectedMtimeMs)
+  )
 
   // Live directory watching: the renderer subscribes to a path and gets a fresh
   // listing pushed whenever the directory's contents change — no manual refresh.
@@ -88,8 +90,10 @@ export function registerFileIpc(
   ipcMain.handle(IPC.sftpReadFile, async (_e, sid: string, p: string) =>
     readFileRemote(await ssh.getSftp(sid), p)
   )
-  ipcMain.handle(IPC.sftpWriteFile, async (_e, sid: string, p: string, content: string) =>
-    writeFileRemote(await ssh.getSftp(sid), p, content)
+  ipcMain.handle(
+    IPC.sftpWriteFile,
+    async (_e, sid: string, p: string, content: string, expectedMtimeMs?: number) =>
+      writeFileRemote(await ssh.getSftp(sid), p, content, expectedMtimeMs)
   )
 
   // Live remote directory watching (SFTP polling) — mirror of the local watcher.

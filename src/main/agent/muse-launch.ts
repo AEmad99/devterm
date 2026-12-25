@@ -10,7 +10,6 @@ import {
 import { homedir, tmpdir } from 'os'
 import { join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
-import type { AgentEffort } from '@shared/types'
 import type { AgentLaunchExtras, AgentLaunchSpec } from './launch'
 import {
   commonPosixBinDirs,
@@ -22,14 +21,16 @@ import {
 import { buildMuseMd } from './context'
 import { createRuntimeDir, resolveAgentHomeDir } from './workspace-dirs'
 
+const MUSE_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+
 /**
- * Muse supports none|minimal|low|medium|high|xhigh|max|ultra. DevTerm's
- * provider-neutral max maps directly to Muse's max tier.
+ * Muse supports none|minimal|low|medium|high|xhigh|max|ultra.
  */
-export function museReasoningEffort(value: unknown): AgentEffort | undefined {
-  return value === 'low' || value === 'medium' || value === 'high' || value === 'max'
-    ? value
-    : undefined
+export function museReasoningEffort(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const v = value.trim().toLowerCase()
+  if (v === 'off') return 'none'
+  return MUSE_EFFORTS.has(v) ? v : undefined
 }
 
 /**

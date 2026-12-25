@@ -2,7 +2,7 @@
  * GlobalSearchModal – floating search UI for live terminal output.
  * Triggered by Ctrl/Cmd+Alt+F (hotkey id `globalSearch`).
  */
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { SearchResult } from '@shared/types'
 import { useDebouncedCallback } from '../../lib/debounce'
 import { useSessions } from '../../store/sessions'
@@ -11,6 +11,20 @@ interface Props {
   isOpen: boolean
   onClose: () => void
   onJump: (sessionId: string, line: number, totalLines?: number) => void
+}
+
+function renderHighlighted(text: string, query: string) {
+  const q = query.trim()
+  if (!q) return text
+  const idx = text.toLowerCase().indexOf(q.toLowerCase())
+  if (idx === -1) return text
+  return (
+    <>
+      {text.slice(0, idx)}
+      <mark className="gsearch-mark">{text.slice(idx, idx + q.length)}</mark>
+      {text.slice(idx + q.length)}
+    </>
+  )
 }
 
 export const GlobalSearchModal: React.FC<Props> = ({ isOpen, onClose, onJump }) => {
@@ -27,8 +41,14 @@ export const GlobalSearchModal: React.FC<Props> = ({ isOpen, onClose, onJump }) 
   // live session titles ("Local 1", "user@host") for display, falling back to
   // whatever the index stored when the session is gone.
   const sessions = useSessions((s) => s.sessions)
-  const rowTitle = (r: SearchResult): string =>
-    sessions.find((s) => s.id === r.sessionId)?.title ?? r.sessionTitle
+  const titleById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (let i = 0; i < sessions.length; i++) {
+      map.set(sessions[i].id, sessions[i].title)
+    }
+    return map
+  }, [sessions])
+  const rowTitle = (r: SearchResult): string => titleById.get(r.sessionId) ?? r.sessionTitle
 
   useEffect(() => {
     if (!isOpen) {
@@ -146,7 +166,7 @@ export const GlobalSearchModal: React.FC<Props> = ({ isOpen, onClose, onJump }) 
                 <span>{rowTitle(r)}</span>
                 <span>line {r.lineNumber}</span>
               </div>
-              <div className="gsearch-row-text">{r.text}</div>
+              <div className="gsearch-row-text">{renderHighlighted(r.text, query)}</div>
             </button>
           ))}
         </div>

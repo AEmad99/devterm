@@ -13,13 +13,13 @@ export interface FuzzyMatch {
   matches: number[]
 }
 
-function isWordChar(ch: string): boolean {
-  return /[a-z0-9]/.test(ch)
+function isWordCharCode(code: number): boolean {
+  return (code >= 97 && code <= 122) || (code >= 48 && code <= 57)
 }
 
 function isBoundary(target: string, idx: number): boolean {
   if (idx === 0) return true
-  return isWordChar(target[idx]) && !isWordChar(target[idx - 1])
+  return isWordCharCode(target.charCodeAt(idx)) && !isWordCharCode(target.charCodeAt(idx - 1))
 }
 
 export function scoreFuzzy(target: string, query: string): FuzzyMatch | null {

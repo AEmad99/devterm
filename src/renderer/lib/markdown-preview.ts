@@ -147,6 +147,9 @@ marked.use({
   }
 })
 
+const MARKDOWN_CACHE_LIMIT = 180
+const markdownHtmlCache = new Map<string, string>()
+
 export function renderMarkdownToSafeHtml(source: string): string {
   const dirty = marked.parse(source, {
     async: false,
@@ -165,16 +168,27 @@ export function renderMarkdownToSafeHtml(source: string): string {
   })
 }
 
-export function isMarkdownName(name: string): boolean {
-  const ext = name.split('.').pop()?.toLowerCase() ?? ''
-  return ext === 'md' || ext === 'markdown' || ext === 'mdown' || ext === 'mkd'
+/**
+ * Bounded LRU-cached safe markdown renderer. Avoids re-parsing and re-sanitizing
+ * completed chat messages and stable blocks during streaming renders.
+ */
+export function renderMarkdownToSafeHtmlCached(source: string): string {
+  if (!source) return ''
+  // Skip caching huge blobs (>64 KB) to keep memory bounded
+  if (source.length > 65_536) return renderMarkdownToSafeHtml(source)
+  const hit = markdownHtmlCache.get(source)
+  if (hit !== undefined) {
+    markdownHtmlCache.delete(source)
+    markdownHtmlCache.set(source, hit)
+    return hit
+  }
+  const html = renderMarkdownToSafeHtml(source)
+  markdownHtmlCache.set(source, html)
+  if (markdownHtmlCache.size > MARKDOWN_CACHE_LIMIT) {
+    const oldest = markdownHtmlCache.keys().next().value
+    if (oldest !== undefined) markdownHtmlCache.delete(oldest)
+  }
+  return html
 }
 
-/** Cycle Edit → Side → Preview → Edit for Markdown files. */
-export function nextMarkdownPreviewMode(
-  cur: 'edit' | 'side' | 'preview' | undefined
-): 'edit' | 'side' | 'preview' {
-  if (cur === 'side') return 'preview'
-  if (cur === 'preview') return 'edit'
-  return 'side'
-}
+export { isMarkdownName, nextMarkdownPreviewMode } from './markdown-meta'

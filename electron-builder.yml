@@ -16,6 +16,7 @@ files:
   - '!**/*.d.ts'
   - '!**/*.d.mts'
   - '!**/*.d.cts'
+  - '!**/*.tsbuildinfo'
   - '!**/*.test.ts'
   - '!**/*.spec.ts'
   - '!**/*.test.js'
@@ -128,6 +129,10 @@ win:
     # The agent resolves esbuild from its nested node_modules. Drop the extra
     # top-level copy electron-builder would otherwise hoist in.
     - '!node_modules/@esbuild/**'
+    - '!**/node_modules/@mariozechner/clipboard-linux-*/**'
+    - '!**/node_modules/@mariozechner/clipboard-darwin-*/**'
+    - '!**/node_modules/@mariozechner/clipboard-win32-arm64-*/**'
+    - '!**/node_modules/@mariozechner/clipboard-win32-ia32-*/**'
     - '!.sl{,/**/*}'
     - '!.hg{,/**/*}'
     - '!.eden{,/**/*}'

@@ -50,6 +50,20 @@ export default defineConfig({
         }
       }
     },
-    plugins: [react()]
+    plugins: [
+      react(),
+      {
+        name: 'strip-duplicate-ort-wasm',
+        generateBundle(_options, bundle) {
+          // Real runtime WASM files are copied verbatim from src/renderer/public/ort/.
+          // Drop Vite's unused duplicate assets/ort-wasm-*.wasm (~23.5 MB).
+          for (const fileName of Object.keys(bundle)) {
+            if (fileName.startsWith('assets/ort-wasm-') && fileName.endsWith('.wasm')) {
+              delete bundle[fileName]
+            }
+          }
+        }
+      }
+    ]
   }
 })

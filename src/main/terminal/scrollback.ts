@@ -1,26 +1,9 @@
+import { suffixWithinBytes } from './output-ring'
+
 /** Default persisted tail; the hard cap prevents a restore file from growing with xterm. */
 export const DEFAULT_PERSISTED_SCROLLBACK_LINES = 2_000
 export const MAX_PERSISTED_SCROLLBACK_LINES = 10_000
 export const MAX_PERSISTED_SCROLLBACK_BYTES = 2 * 1024 * 1024
-
-function suffixWithinBytes(value: string, maxBytes: number): string {
-  if (!value || maxBytes <= 0) return ''
-  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return value
-
-  let low = 0
-  let high = value.length
-  while (low < high) {
-    const mid = Math.floor((low + high) / 2)
-    if (Buffer.byteLength(value.slice(mid), 'utf8') <= maxBytes) high = mid
-    else low = mid + 1
-  }
-  let start = low
-  if (start > 0 && start < value.length) {
-    const code = value.charCodeAt(start)
-    if (code >= 0xdc00 && code <= 0xdfff) start++
-  }
-  return value.slice(start)
-}
 
 /** Keep the newest raw lines while retaining ANSI bytes exactly. */
 export function trimSessionScrollback(
@@ -43,8 +26,24 @@ export function trimSessionScrollback(
       Math.floor(Number.isFinite(maxBytes) ? maxBytes : MAX_PERSISTED_SCROLLBACK_BYTES)
     )
   )
-  // Keep each newline attached to its preceding line, so replay does not
-  // invent or remove terminal line endings.
-  const lines = raw.match(/[^\n]*(?:\n|$)/g)?.filter((line) => line.length > 0) ?? []
-  return suffixWithinBytes(lines.slice(-lineLimit).join(''), byteLimit)
+  // Scan backwards from the end so trimming a multi-megabyte buffer touches
+  // only the retained tail instead of regex-matching every historical line.
+  let pos = raw.charCodeAt(raw.length - 1) === 10 ? raw.length - 2 : raw.length - 1
+  let remaining = lineLimit
+  let start = 0
+  while (remaining > 0 && pos >= 0) {
+    const nl = raw.lastIndexOf('\n', pos)
+    if (nl < 0) {
+      start = 0
+      break
+    }
+    remaining--
+    if (remaining === 0) {
+      start = nl + 1
+      break
+    }
+    pos = nl - 1
+  }
+  const sliced = start === 0 ? raw : raw.slice(start)
+  return suffixWithinBytes(sliced, byteLimit)
 }

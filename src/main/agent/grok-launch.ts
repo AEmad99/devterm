@@ -2,7 +2,6 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync
 import { homedir, tmpdir } from 'os'
 import { join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
-import type { AgentEffort } from '@shared/types'
 import type { AgentLaunchExtras, AgentLaunchSpec } from './launch'
 import {
   commonPosixBinDirs,
@@ -14,13 +13,14 @@ import {
 import { buildGrokMd } from './context'
 import { createRuntimeFile, resolveAgentHomeDir } from './workspace-dirs'
 
-const GROK_EFFORTS: readonly AgentEffort[] = ['low', 'medium', 'high', 'max']
+const GROK_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh'])
 
 /** Keep invalid/untrusted effort values away from the Grok CLI. */
-export function normalizeGrokEffort(value: unknown): AgentEffort | undefined {
-  return typeof value === 'string' && GROK_EFFORTS.includes(value as AgentEffort)
-    ? (value as AgentEffort)
-    : undefined
+export function normalizeGrokEffort(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const v = value.trim().toLowerCase()
+  if (v === 'max') return 'xhigh'
+  return GROK_EFFORTS.has(v) ? v : undefined
 }
 
 /**

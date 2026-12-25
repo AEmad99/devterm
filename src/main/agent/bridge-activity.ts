@@ -42,11 +42,14 @@ function getOrCreate(sessionId: string): SessionState {
   return s
 }
 
+const TAIL_COMPACT_THRESHOLD = TAIL_MAX_LINES + 1000
+
 // Append a batch of evicted entries to the JSONL tail. We accumulate writes
-// by reusing the same in-flight promise so concurrent `record` calls don't
-// stomp each other's .tmp + rename dance.
+// by reusing the same in-flight promise and append directly until the file
+// crosses the compaction threshold, avoiding O(N^2) read+rewrite per eviction.
 let pendingWrite: Promise<void> | null = null
 let pendingBatch: BridgeActivityEntry[] = []
+let knownTailLines: number | null = null
 
 function scheduleAppend(entries: BridgeActivityEntry[]): void {
   if (entries.length === 0) return
@@ -57,24 +60,26 @@ function scheduleAppend(entries: BridgeActivityEntry[]): void {
       const batch = pendingBatch
       pendingBatch = []
       const file = TAIL_FILE()
-      const tmp = file + '.tmp'
       try {
-        // Prepend to a fresh file if the existing one is at the cap, to keep
-        // a sliding window of the oldest-N lines. Read existing first; if it's
-        // already over the cap, keep only the most recent TAIL_MAX_LINES.
-        let existing = ''
-        try {
-          existing = await fs.readFile(file, 'utf8')
-        } catch {
-          /* missing file is fine */
+        const chunk = batch.map((e) => JSON.stringify(e)).join('\n') + '\n'
+        await fs.appendFile(file, chunk, 'utf8')
+        if (knownTailLines !== null) {
+          knownTailLines += batch.length
         }
-        const existingLines = existing.length > 0 ? existing.split('\n').filter(Boolean) : []
-        const newLines = batch.map((e) => JSON.stringify(e))
-        const merged = existingLines.concat(newLines)
-        const trimmed =
-          merged.length > TAIL_MAX_LINES ? merged.slice(merged.length - TAIL_MAX_LINES) : merged
-        await fs.writeFile(tmp, trimmed.join('\n') + (trimmed.length > 0 ? '\n' : ''), 'utf8')
-        await fs.rename(tmp, file)
+        if (knownTailLines === null || knownTailLines > TAIL_COMPACT_THRESHOLD) {
+          const existing = await fs.readFile(file, 'utf8')
+          const lines = existing.split('\n').filter(Boolean)
+          if (lines.length > TAIL_MAX_LINES) {
+            const trimmed = lines.slice(lines.length - TAIL_MAX_LINES)
+            const tmp = file + '.tmp'
+            await fs.writeFile(tmp, trimmed.join('\n') + '\n', 'utf8')
+            await fs.rename(tmp, file)
+            knownTailLines = trimmed.length
+          } else {
+            knownTailLines = lines.length
+          }
+        }
+        tailCache = null
       } catch (err) {
         // A failed tail write must not break the in-memory ring or the
         // emitter; the data is still in memory. Log and move on.
@@ -95,6 +100,7 @@ async function getTailAll(): Promise<BridgeActivityEntry[]> {
     if (tailCache && tailCache.mtimeMs === stat.mtimeMs) return tailCache.entries
     const raw = await fs.readFile(TAIL_FILE(), 'utf8')
     const lines = raw.split('\n').filter(Boolean)
+    knownTailLines = lines.length
     const out: BridgeActivityEntry[] = []
     for (const line of lines) {
       try {
@@ -121,11 +127,11 @@ export function record(entry: Omit<BridgeActivityEntry, 'id' | 'ts'>): BridgeAct
   }
   const s = getOrCreate(full.sessionId)
   s.ring.push(full)
-  const evicted =
-    s.ring.length > IN_MEMORY_CAP ? s.ring.splice(0, s.ring.length - IN_MEMORY_CAP) : []
-  if (evicted.length > 0) scheduleAppend(evicted)
-  // Invalidate any cached tail-on-disk result so the next `list` re-reads.
-  tailCache = null
+  if (s.ring.length > IN_MEMORY_CAP) {
+    const evicted = s.ring.splice(0, s.ring.length - IN_MEMORY_CAP)
+    scheduleAppend(evicted)
+    tailCache = null
+  }
   s.emitter.emit('entry', full)
   return full
 }
@@ -201,6 +207,7 @@ export async function exportSession(sessionId: string, targetPath: string): Prom
 export function _resetForTests(): void {
   sessions.clear()
   tailCache = null
+  knownTailLines = null
   pendingBatch = []
   pendingWrite = null
 }

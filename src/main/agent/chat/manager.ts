@@ -32,23 +32,21 @@ import {
   prepareAgentLaunch,
   prepareBuiltinAgentLaunch,
   resolveLocalSpawnCwd,
-  resolvePiBin,
   type AgentLaunchExtras
 } from '../launch'
 import { buildLocalNativeMd, localBrowserToolPrefix } from '../context'
-import { buildClaudeMd, prepareClaudeLaunch, resolveClaudeBin } from '../claude-launch'
-import { buildCodexMd, codexReasoningEffort, prepareCodexLaunch, resolveCodexBin } from '../codex-launch'
-import { buildOpencodeMd, prepareOpencodeLaunch, resolveOpencodeBin } from '../opencode-launch'
-import { buildCursorMd, prepareCursorLaunch, resolveCursorBin } from '../cursor-launch'
+import { buildClaudeMd, prepareClaudeLaunch } from '../claude-launch'
+import { buildCodexMd, codexReasoningEffort, prepareCodexLaunch } from '../codex-launch'
+import { buildOpencodeMd, prepareOpencodeLaunch } from '../opencode-launch'
+import { buildCursorMd, prepareCursorLaunch } from '../cursor-launch'
 import {
   antigravityEffort,
   buildAntigravityMd,
-  prepareAntigravityLaunch,
-  resolveAntigravityBin
+  prepareAntigravityLaunch
 } from '../antigravity-launch'
-import { buildGrokMd, normalizeGrokEffort, prepareGrokLaunch, resolveGrokBin } from '../grok-launch'
-import { buildKimiMd, prepareKimiLaunch, resolveKimiBin } from '../kimi-launch'
-import { buildMuseMd, museReasoningEffort, prepareMuseLaunch, resolveMuseBin } from '../muse-launch'
+import { buildGrokMd, normalizeGrokEffort, prepareGrokLaunch } from '../grok-launch'
+import { buildKimiMd, prepareKimiLaunch } from '../kimi-launch'
+import { buildMuseMd, museReasoningEffort, prepareMuseLaunch } from '../muse-launch'
 import { assertAgentBinPath } from '../agent-bin'
 import { withBinDirOnPath } from '../resolve-cli'
 import { resolveAgentWorkspaceDir } from '../workspace-dirs'
@@ -58,6 +56,7 @@ import { PiRpcClient } from './pi-rpc'
 import { AcpClient, type AcpCatalogUpdate } from './acp-client'
 import {
   buildInitialCatalog,
+  expandWorkflowSlashCommand,
   getDefaultCommands,
   getDefaultEfforts,
   getDefaultModels,
@@ -65,7 +64,8 @@ import {
   mergeModels,
   toAgentEffort
 } from './catalog'
-import { StreamJsonTurnParser } from './stream-json'
+import { discoverCliCatalog } from './model-discovery'
+import { StreamJsonTurnParser, type StreamJsonCatalogUpdate } from './stream-json'
 import {
   buildRemoteChatShellCommand,
   createLineSplitter,
@@ -102,6 +102,8 @@ interface ChatRuntime {
   availableModels?: AgentChatModelOption[]
   availableEfforts?: string[]
   commands?: AgentChatSlashCommand[]
+  /** Commands explicitly advertised by the live backend or project command files. */
+  nativeCommandNames: Set<string>
 
   // Persistent protocol handles
   piRpc?: PiRpcClient
@@ -161,10 +163,21 @@ function remoteBinSpec(kind: AgentKind): { bin: string; fallbackBin?: string } {
   }
 }
 
-function acpSubcommandArgs(kind: AgentKind): string[] {
+export function remoteEnvFor(kind: AgentKind): Record<string, string> | undefined {
+  switch (kind) {
+    case 'muse':
+      return { MUSE_NO_AUTO_UPDATE: '1' }
+    case 'grok':
+      return { GROK_FOLDER_TRUST: '0' }
+    default:
+      return undefined
+  }
+}
+
+export function acpSubcommandArgs(kind: AgentKind): string[] {
   switch (kind) {
     case 'grok':
-      return ['agent', 'stdio']
+      return ['--no-auto-update', 'agent', 'stdio']
     case 'antigravity':
     case 'kimi':
     case 'muse':
@@ -176,7 +189,23 @@ function acpSubcommandArgs(kind: AgentKind): string[] {
   }
 }
 
-function buildStreamJsonArgs(opts: {
+function claudeEffortArg(value: string | undefined): string | undefined {
+  if (!value) return undefined
+  const v = value.trim().toLowerCase()
+  if (v === 'low' || v === 'medium' || v === 'high' || v === 'max') return v
+  if (v === 'xhigh') return 'max'
+  if (v === 'minimal') return 'low'
+  return undefined
+}
+
+export interface StreamJsonLaunchSpec {
+  args: string[]
+  /** When set, pipe this prompt to the child's stdin before closing input. */
+  stdinPrompt?: string
+  env?: Record<string, string>
+}
+
+export function buildStreamJsonSpec(opts: {
   kind: AgentKind
   prompt: string
   nativeSessionId?: string
@@ -186,7 +215,7 @@ function buildStreamJsonArgs(opts: {
   mcpConfigPath?: string
   appendSystemPrompt?: string
   workspaceCwd?: string
-}): string[] {
+}): StreamJsonLaunchSpec {
   const { kind, prompt, nativeSessionId, model, effort } = opts
   switch (kind) {
     case 'claude': {
@@ -200,6 +229,9 @@ function buildStreamJsonArgs(opts: {
       if (opts.mcpConfigPath) {
         args.push('--mcp-config', opts.mcpConfigPath, '--strict-mcp-config')
         args.push('--allowedTools', 'mcp__devterm__*')
+        if (!opts.isLocalNative) {
+          args.push('--allowedTools', 'Read', '--allowedTools', 'Write', '--allowedTools', 'Edit')
+        }
       }
       if (opts.isLocalNative) {
         args.push('--permission-mode', 'acceptEdits')
@@ -208,27 +240,35 @@ function buildStreamJsonArgs(opts: {
         args.push('--append-system-prompt', opts.appendSystemPrompt)
       }
       if (model?.trim()) args.push('--model', model.trim())
+      const eff = claudeEffortArg(effort)
+      if (eff) args.push('--effort', eff)
       if (nativeSessionId) args.push('--resume', nativeSessionId)
-      args.push(prompt)
-      return args
+      // Pipe prompt on stdin so multi-line prompts, quotes, and leading `-` never
+      // hit Windows `.cmd` argument mangling or CLI option parsing.
+      return { args, stdinPrompt: prompt }
     }
 
     case 'codex': {
       const sandbox = opts.isLocalNative ? 'workspace-write' : 'read-only'
+      const eff = codexReasoningEffort(effort)
       if (nativeSessionId) {
-        const args = ['exec', 'resume', nativeSessionId, '--json', '--skip-git-repo-check']
+        const args = [
+          'exec',
+          '--json',
+          '--skip-git-repo-check',
+          '-c',
+          `sandbox_mode=${sandbox}`
+        ]
         if (model?.trim()) args.push('-m', model.trim())
-        const eff = codexReasoningEffort(effort)
         if (eff) args.push('-c', `model_reasoning_effort=${eff}`)
-        args.push(prompt)
-        return args
+        args.push('resume', nativeSessionId, '-')
+        return { args, stdinPrompt: prompt }
       }
       const args = ['exec', '--json', '--skip-git-repo-check', '--sandbox', sandbox]
       if (model?.trim()) args.push('-m', model.trim())
-      const eff = codexReasoningEffort(effort)
       if (eff) args.push('-c', `model_reasoning_effort=${eff}`)
-      args.push(prompt)
-      return args
+      args.push('-')
+      return { args, stdinPrompt: prompt }
     }
 
     case 'cursor': {
@@ -236,6 +276,8 @@ function buildStreamJsonArgs(opts: {
         '-p',
         '--force',
         '--approve-mcps',
+        '--sandbox',
+        'disabled',
         '--trust',
         '--output-format',
         'stream-json',
@@ -244,56 +286,56 @@ function buildStreamJsonArgs(opts: {
       if (opts.workspaceCwd) args.push('--workspace', opts.workspaceCwd)
       if (model?.trim()) args.push('--model', model.trim())
       if (nativeSessionId) args.push(`--resume=${nativeSessionId}`)
-      args.push(prompt)
-      return args
+      args.push('--', prompt)
+      return { args }
     }
 
     case 'opencode': {
       const args = ['run', '--format', 'json']
       if (model?.trim()) args.push('--model', model.trim())
       if (nativeSessionId) args.push('--session', nativeSessionId)
-      args.push(prompt)
-      return args
+      args.push('--', prompt)
+      return { args }
     }
 
     case 'grok': {
-      const args = ['-p', '--output-format', 'streaming-json']
+      const args = ['--no-auto-update', '-p', prompt, '--output-format', 'streaming-json']
+      if (opts.isLocalNative) args.push('--always-approve')
       if (model?.trim()) args.push('--model', model.trim())
       const eff = normalizeGrokEffort(effort)
       if (eff) args.push('--effort', eff)
-      args.push(prompt)
-      return args
+      return { args, env: { GROK_FOLDER_TRUST: '0' } }
     }
 
     case 'kimi': {
-      const args = ['--print', '--output-format', 'stream-json']
+      // Kimi Code CLI v2+ uses `-p <prompt>` directly for non-interactive print mode.
+      const args = ['-p', prompt, '--output-format', 'stream-json', '--yolo']
       if (model?.trim()) args.push('--model', model.trim())
-      if (nativeSessionId) args.push('--continue')
-      args.push('-p', prompt)
-      return args
+      if (nativeSessionId) args.push('--session', nativeSessionId)
+      return { args }
     }
 
     case 'antigravity': {
-      const args = ['-p', prompt]
+      const args = ['-p', prompt, '--output-format', 'stream-json']
       if (model?.trim()) args.push('--model', model.trim())
       const eff = antigravityEffort(effort)
       if (eff) args.push('--effort', eff)
       if (nativeSessionId) args.push('--continue')
-      return args
+      return { args }
     }
 
     case 'muse': {
-      const args = ['exec', '--yolo']
+      const args = ['exec', '--json', '--yolo']
       if (!opts.isLocalNative) args.push('--disable-shell', '--disable-write')
       if (model?.trim()) args.push('--model', model.trim())
       const eff = museReasoningEffort(effort)
       if (eff) args.push('--reasoning-effort', eff)
       args.push(prompt)
-      return args
+      return { args, env: { MUSE_NO_AUTO_UPDATE: '1' } }
     }
 
     default:
-      return [prompt]
+      return { args: [prompt] }
   }
 }
 
@@ -322,22 +364,77 @@ export class AgentChatManager {
     return this.snapshot(rt)
   }
 
-  async getCatalog(sessionId: string, kind: AgentKind): Promise<AgentChatCatalog> {
+  async getCatalog(opts: {
+    sessionId: string
+    kind: AgentKind
+    sessionKind?: 'local' | 'remote'
+    executionMode?: AgentExecutionMode
+    cwd?: string
+    forceRefresh?: boolean
+  }): Promise<AgentChatCatalog> {
+    const { sessionId, kind, forceRefresh } = opts
     const rt = this.runtimes.get(sessionId)
-    let builtinCaps: Awaited<ReturnType<typeof getBuiltinAgentCapabilities>> | undefined
-    if (kind === 'devterm' || kind === 'pi') {
-      builtinCaps = await getBuiltinAgentCapabilities(false).catch(() => undefined)
-    }
+    const sessionKind =
+      opts.sessionKind ?? rt?.sessionKind ?? (this.deps.ssh.getContext(sessionId) ? 'remote' : 'local')
+    const executionMode: AgentExecutionMode =
+      sessionKind === 'local' || kind === 'devterm'
+        ? 'local-bridge'
+        : (opts.executionMode ?? rt?.executionMode ?? 'remote-native')
+    const cwd = opts.cwd?.trim() || rt?.cwd || this.cwds.get(sessionId)
+
+    const [builtinCaps, discovered] = await Promise.all([
+      kind === 'devterm' || kind === 'pi'
+        ? getBuiltinAgentCapabilities(Boolean(forceRefresh)).catch(() => undefined)
+        : Promise.resolve(undefined),
+      discoverCliCatalog({
+        sessionId,
+        kind,
+        sessionKind,
+        executionMode,
+        cwd,
+        ssh: sessionKind === 'remote' ? this.deps.ssh : undefined,
+        forceRefresh
+      }).catch(() => ({
+        models: [] as AgentChatModelOption[],
+        currentModel: undefined,
+        currentEffort: undefined,
+        commands: [] as AgentChatSlashCommand[],
+        discoveredAt: Date.now()
+      }))
+    ])
+
     const base = buildInitialCatalog(kind, builtinCaps)
     const sameKind = rt && rt.kind === kind
-    const models = sameKind ? mergeModels(rt.availableModels, base.models) : base.models
+
+    // Priority: live session runtime > live CLI probe/cache > bundled/curated presets
+    const discoveredAndBase = mergeModels(discovered.models, base.models)
+    const models = sameKind
+      ? mergeModels(rt.availableModels, discoveredAndBase)
+      : discoveredAndBase
     const efforts =
       sameKind && rt.availableEfforts?.length ? rt.availableEfforts : base.efforts
-    const commands = sameKind ? mergeCommands(rt.commands, getDefaultCommands(kind)) : base.commands
+    const discoveredCmds = discovered.commands.filter((c) => c.source !== 'builtin')
+    const commands = sameKind
+      ? mergeCommands(rt.commands, mergeCommands(discoveredCmds, getDefaultCommands(kind)))
+      : mergeCommands(discoveredCmds, getDefaultCommands(kind))
+
+    if (sameKind) {
+      for (const c of discoveredCmds) rt.nativeCommandNames.add(c.name.toLowerCase())
+      if (discovered.models.length > 0) {
+        rt.availableModels = models
+      }
+    }
+
     return {
       kind,
-      model: (sameKind ? rt.model : undefined) ?? this.selectedModels.get(sessionId),
-      effort: (sameKind ? rt.effort : undefined) ?? this.selectedEfforts.get(sessionId),
+      model:
+        (sameKind ? rt.model : undefined) ??
+        this.selectedModels.get(sessionId) ??
+        discovered.currentModel,
+      effort:
+        (sameKind ? rt.effort : undefined) ??
+        this.selectedEfforts.get(sessionId) ??
+        discovered.currentEffort,
       models,
       efforts,
       commands
@@ -408,23 +505,51 @@ export class AgentChatManager {
     }
     return {
       ok: false,
-      error: 'Direct compaction is only exposed over Pi RPC; send /compact as a message for this CLI.'
+      error: 'Direct RPC compaction is only exposed over Pi RPC; falling back to agent turn.'
     }
   }
 
   private applyAcpCatalog(rt: ChatRuntime, update: AcpCatalogUpdate): void {
     if (update.model) rt.model = update.model
     if (update.availableModels?.length) {
-      rt.availableModels = mergeModels(update.availableModels, getDefaultModels(rt.kind))
+      rt.availableModels = mergeModels(
+        update.availableModels,
+        rt.availableModels ?? getDefaultModels(rt.kind)
+      )
     }
     if (update.effort) rt.effort = update.effort
     if (update.availableEfforts?.length) {
       rt.availableEfforts = update.availableEfforts
     }
     if (update.commands) {
+      for (const c of update.commands) rt.nativeCommandNames.add(c.name.toLowerCase())
       rt.commands = mergeCommands(update.commands, getDefaultCommands(rt.kind))
     }
     this.emitState(rt)
+  }
+
+  private applyStreamJsonCatalog(rt: ChatRuntime, update: StreamJsonCatalogUpdate): void {
+    let changed = false
+    if (update.model && !rt.model) {
+      rt.model = update.model
+      changed = true
+    }
+    if (update.model) {
+      const existing = rt.availableModels ?? getDefaultModels(rt.kind)
+      if (!existing.some((m) => m.id === update.model)) {
+        rt.availableModels = mergeModels(
+          [{ id: update.model, label: update.model, group: 'Active CLI' }],
+          existing
+        )
+        changed = true
+      }
+    }
+    if (update.commands?.length) {
+      for (const c of update.commands) rt.nativeCommandNames.add(c.name.toLowerCase())
+      rt.commands = mergeCommands(update.commands, getDefaultCommands(rt.kind))
+      changed = true
+    }
+    if (changed) this.emitState(rt)
   }
 
   private async syncPiCatalog(rt: ChatRuntime, client: PiRpcClient): Promise<void> {
@@ -444,6 +569,7 @@ export class AgentChatManager {
       rt.availableEfforts = levels
     }
     if (commands.length > 0) {
+      for (const c of commands) rt.nativeCommandNames.add(c.name.toLowerCase())
       rt.commands = mergeCommands(commands, getDefaultCommands(rt.kind))
     }
     this.emitState(rt)
@@ -496,6 +622,7 @@ export class AgentChatManager {
         existing.acpFallback = false
         existing.ready = false
         existing.error = undefined
+        existing.nativeCommandNames.clear()
         if (kindChanged) {
           existing.availableModels = undefined
           existing.availableEfforts = getDefaultEfforts(opts.kind)
@@ -520,7 +647,8 @@ export class AgentChatManager {
       model: this.selectedModels.get(opts.sessionId),
       effort: this.selectedEfforts.get(opts.sessionId),
       availableEfforts: getDefaultEfforts(opts.kind),
-      commands: mergeCommands(undefined, getDefaultCommands(opts.kind))
+      commands: mergeCommands(undefined, getDefaultCommands(opts.kind)),
+      nativeCommandNames: new Set<string>()
     }
     this.runtimes.set(opts.sessionId, rt)
     return rt
@@ -573,6 +701,11 @@ export class AgentChatManager {
       throw new Error('Wait for the current turn to finish or click Stop first.')
     }
 
+    const rawPrompt = opts.prompt.trim()
+    const slashMatch = rawPrompt.match(/^\/([a-zA-Z0-9][a-zA-Z0-9_:-]*)(?:\s+([\s\S]*))?$/)
+    const slashCmd = slashMatch ? slashMatch[1].toLowerCase() : null
+    const slashArgs = slashMatch ? (slashMatch[2] ?? '').trim() : ''
+
     const mentions: AgentChatMention[] = (opts.mentions ?? []).filter((m) => Boolean(m.path?.trim()))
     const userMsg: AgentChatMessage = {
       id: randomUUID(),
@@ -580,18 +713,94 @@ export class AgentChatManager {
       createdAt: Date.now(),
       kind: opts.kind,
       mentions: mentions.length > 0 ? mentions : undefined,
-      parts: [{ type: 'text', text: opts.prompt.trim() }],
+      parts: [{ type: 'text', text: rawPrompt }],
       status: 'done'
     }
     rt.messages.push(userMsg)
     this.deps.emitEvent(rt.sessionId, { type: 'message', message: userMsg })
-    this.deps.recordPrompt?.(rt.sessionId, opts.prompt.trim())
+    this.deps.recordPrompt?.(rt.sessionId, rawPrompt)
+
+    const effectiveModel =
+      opts.model?.trim() ||
+      rt.model ||
+      this.selectedModels.get(opts.sessionId) ||
+      opts.preferences?.model?.trim() ||
+      undefined
+    const effectiveEffort =
+      opts.reasoningEffort?.trim() ||
+      opts.effort ||
+      rt.effort ||
+      this.selectedEfforts.get(opts.sessionId) ||
+      undefined
+    if (effectiveModel) {
+      rt.model = effectiveModel
+      this.selectedModels.set(opts.sessionId, effectiveModel)
+    }
+    if (effectiveEffort) {
+      rt.effort = effectiveEffort
+      this.selectedEfforts.set(opts.sessionId, effectiveEffort)
+    }
+
+    // Handle diagnostic / session-control slash commands directly so they always
+    // work reliably across all 10 agents (even headless CLIs or before turn 1).
+    if (slashCmd === 'status' || slashCmd === 'session') {
+      const replyText = await this.formatSessionStatusMarkdown(rt, effectiveModel, effectiveEffort)
+      const infoMsg: AgentChatMessage = {
+        id: randomUUID(),
+        role: 'assistant',
+        createdAt: Date.now(),
+        completedAt: Date.now(),
+        kind: opts.kind,
+        model: effectiveModel,
+        parts: [{ type: 'text', text: replyText }],
+        status: 'done'
+      }
+      rt.messages.push(infoMsg)
+      this.deps.emitEvent(rt.sessionId, { type: 'message', message: infoMsg })
+      this.emitState(rt)
+      return this.snapshot(rt)
+    }
+
+    if (slashCmd === 'name' && slashArgs && rt.piRpc?.alive) {
+      const ok = await rt.piRpc.setSessionName(slashArgs)
+      const infoMsg: AgentChatMessage = {
+        id: randomUUID(),
+        role: 'assistant',
+        createdAt: Date.now(),
+        completedAt: Date.now(),
+        kind: opts.kind,
+        model: effectiveModel,
+        parts: [
+          {
+            type: 'text',
+            text: ok
+              ? `Session renamed to **${slashArgs}**.`
+              : `Could not rename session via RPC.`
+          }
+        ],
+        status: 'done'
+      }
+      rt.messages.push(infoMsg)
+      this.deps.emitEvent(rt.sessionId, { type: 'message', message: infoMsg })
+      this.emitState(rt)
+      return this.snapshot(rt)
+    }
 
     // Build the prompt sent to the agent.
+    // - If the user submitted a curated workflow slash command (e.g. `/review`,
+    //   `/plan`, `/diff`, `/init`, `/compact`) that the live backend did NOT
+    //   natively advertise, expand it into an explicit prompt so headless CLIs
+    //   and ACP servers execute it cleanly instead of failing or echoing `/review`.
     // - Local / remote-native agents sit directly in the workspace and can read files natively.
     //   Still inline if the user explicitly toggled `inlineMentions`.
     // - Remote `local-bridge` agents run locally in a scratch workspace, so automatically read
     //   `@mentioned` remote files over SFTP and attach them right in the prompt!
+    let dispatchPrompt = rawPrompt
+    if (slashCmd && !rt.nativeCommandNames.has(slashCmd)) {
+      const expanded = expandWorkflowSlashCommand(slashCmd, slashArgs, rt.kind)
+      if (expanded) dispatchPrompt = expanded
+    }
+
     const shouldInline =
       mentions.length > 0 &&
       (opts.inlineMentions === true || (!isLocal && effectiveMode === 'local-bridge'))
@@ -604,20 +813,7 @@ export class AgentChatManager {
           ssh: this.deps.ssh
         })
       : undefined
-    const formattedPrompt = formatPromptWithMentions(opts.prompt, mentions, snapshots)
-
-    const effectiveModel =
-      opts.model?.trim() || rt.model || this.selectedModels.get(opts.sessionId) || opts.preferences?.model?.trim() || undefined
-    const effectiveEffort =
-      opts.reasoningEffort?.trim() || opts.effort || rt.effort || this.selectedEfforts.get(opts.sessionId) || undefined
-    if (effectiveModel) {
-      rt.model = effectiveModel
-      this.selectedModels.set(opts.sessionId, effectiveModel)
-    }
-    if (effectiveEffort) {
-      rt.effort = effectiveEffort
-      this.selectedEfforts.set(opts.sessionId, effectiveEffort)
-    }
+    const formattedPrompt = formatPromptWithMentions(dispatchPrompt, mentions, snapshots)
 
     // Create streaming assistant placeholder message
     const assistantMsg: AgentChatMessage = {
@@ -640,6 +836,47 @@ export class AgentChatManager {
     // Run the turn asynchronously so IPC returns quickly while deltas stream live.
     void this.executeTurn(rt, assistantMsg, formattedPrompt, opts)
     return this.snapshot(rt)
+  }
+
+  private async formatSessionStatusMarkdown(
+    rt: ChatRuntime,
+    model?: string,
+    effort?: string
+  ): Promise<string> {
+    const protocol = rt.protocol ?? defaultProtocolFor(rt.kind, rt.acpFallback)
+    const rows: string[] = [
+      `**Session status**`,
+      '',
+      `- **Agent:** \`${rt.kind}\``,
+      `- **Mode:** \`${rt.sessionKind === 'local' ? 'local' : rt.executionMode}\` (${protocol})`,
+      `- **Model:** \`${model || 'CLI default'}\``,
+      `- **Effort:** \`${effort || 'default'}\``,
+      `- **Workspace:** \`${rt.cwd || '(unknown)'}\``,
+      `- **Messages:** ${rt.messages.length}`
+    ]
+    if (rt.nativeSessionId) {
+      rows.push(`- **Native session:** \`${rt.nativeSessionId}\``)
+    }
+    if (rt.piRpc?.alive) {
+      const stats = await rt.piRpc.getSessionStats().catch(() => null)
+      if (stats) {
+        const tokens = stats.tokens as Record<string, unknown> | undefined
+        if (tokens && typeof tokens === 'object') {
+          const inp = typeof tokens.input === 'number' ? tokens.input : undefined
+          const out = typeof tokens.output === 'number' ? tokens.output : undefined
+          const total = typeof tokens.total === 'number' ? tokens.total : undefined
+          if (total !== undefined || inp !== undefined || out !== undefined) {
+            rows.push(
+              `- **Tokens:** ${total ?? (inp ?? 0) + (out ?? 0)} (in: ${inp ?? 0}, out: ${out ?? 0})`
+            )
+          }
+        }
+        if (typeof stats.cost === 'number') {
+          rows.push(`- **Estimated cost:** \$${stats.cost.toFixed(4)}`)
+        }
+      }
+    }
+    return rows.join('\n')
   }
 
   private closeOpenThinking(msg: AgentChatMessage): void {
@@ -993,11 +1230,7 @@ export class AgentChatManager {
       }
       void this.syncPiCatalog(rt, client)
     } else {
-      // Update callbacks pointer indirectly via rt.activeAssistantId; wire turnDone
-      // by wrapping a fresh listener on the next agent_end via a dedicated waiter.
-      const prevClient = rt.piRpc
-      // Rebind turnDone handler via thin shim on the existing client:
-      ;(prevClient as unknown as { cb: typeof activeCallbacks }).cb = activeCallbacks
+      rt.piRpc.setCallbacks(activeCallbacks)
     }
 
     try {
@@ -1006,6 +1239,47 @@ export class AgentChatManager {
     } catch (err) {
       rejectTurn(err instanceof Error ? err : new Error(String(err)))
       throw err
+    }
+  }
+
+  private buildLocalLaunchExtras(
+    rt: ChatRuntime,
+    opts: AgentChatSendOpts,
+    context: HostContext,
+    effectiveModel: string | undefined,
+    effectiveEffort: string | undefined
+  ): AgentLaunchExtras {
+    const isLocal = opts.sessionKind === 'local'
+    const spawnCwd = isLocal ? resolveLocalSpawnCwd(rt.cwd) : undefined
+    const profile = isLocal ? undefined : this.deps.ssh.getProfile(rt.sessionId)
+    const memoryKey = isLocal
+      ? deriveLocalAgentSessionId(spawnCwd)
+      : deriveAgentSessionId(rt.sessionId, profile)
+    const workspaceDir = isLocal
+      ? undefined
+      : resolveAgentWorkspaceDir(this.deps.dataRoot, memoryKey, {
+          hostLabel: context.hostname || 'remote',
+          connectionId: profile?.id
+        })
+    return {
+      model: effectiveModel,
+      preferences: opts.preferences,
+      effort: toAgentEffort(effectiveEffort),
+      resumeSessions: opts.preferences?.resumeSessions !== false,
+      dataRoot: this.deps.dataRoot,
+      workspaceDir,
+      ...(isLocal
+        ? {
+            nativeLocal: true,
+            spawnCwd,
+            appendSystemPrompt: buildLocalNativeMd(context, {
+              cwd: spawnCwd,
+              browserTools: opts.browserTools !== false,
+              agentHandoff: false,
+              toolPrefix: localBrowserToolPrefix(rt.kind)
+            })
+          }
+        : {})
     }
   }
 
@@ -1072,7 +1346,8 @@ export class AgentChatManager {
           cwd: rt.cwd,
           bin,
           fallbackBin,
-          args: subArgs
+          args: subArgs,
+          env: remoteEnvFor(rt.kind)
         })
         const sid = await client.start(
           (cb) => spawnRemoteChatProcess(this.deps.ssh, rt.sessionId, command, cb),
@@ -1085,14 +1360,12 @@ export class AgentChatManager {
         rt.nativeSessionId = sid
       } else {
         const info = await this.ensureMcpBridge(rt, opts, context)
-        const bin = assertAgentBinPath(rt.kind, await this.resolveLocalBin(rt.kind))
-        const spawnCwd = isLocal
-          ? resolveLocalSpawnCwd(rt.cwd)
-          : resolveAgentWorkspaceDir(
-              this.deps.dataRoot,
-              deriveAgentSessionId(rt.sessionId, this.deps.ssh.getProfile(rt.sessionId)),
-              { hostLabel: context.hostname || 'remote' }
-            )
+        const extras = this.buildLocalLaunchExtras(rt, opts, context, desiredModel, desiredEffort)
+        // Prepare isolated per-CLI config/home/AGENTS.md so ACP inherits MCP & briefing rules too.
+        const prep = await this.prepareLocalConfigSpec(rt.kind, context, info, extras)
+        rt.launchCleanup?.()
+        rt.launchCleanup = prep.cleanup
+        const bin = assertAgentBinPath(rt.kind, prep.bin)
         const mcpServers = [
           {
             name: 'devterm',
@@ -1101,11 +1374,11 @@ export class AgentChatManager {
             headers: [{ name: 'Authorization', value: `Bearer ${info.token}` }]
           }
         ]
-        const env = withBinDirOnPath({}, bin)
+        const env = withBinDirOnPath({ ...remoteEnvFor(rt.kind), ...prep.env }, bin)
         const sid = await client.start(
-          (cb) => spawnLocalChatProcess({ bin, args: subArgs, cwd: spawnCwd, env }, cb),
+          (cb) => spawnLocalChatProcess({ bin, args: subArgs, cwd: prep.cwd, env }, cb),
           {
-            cwd: spawnCwd,
+            cwd: prep.cwd,
             mcpServers,
             model: desiredModel,
             effort: desiredEffort
@@ -1143,6 +1416,7 @@ export class AgentChatManager {
       onTextDelta: (d) => this.appendText(rt, msg, d),
       onThinkingDelta: (d) => this.appendThinking(rt, msg, d),
       onToolUpsert: (t) => this.upsertTool(rt, msg, t),
+      onCatalogUpdate: (u) => this.applyStreamJsonCatalog(rt, u),
       onError: (e) => {
         streamError = e
       }
@@ -1155,7 +1429,7 @@ export class AgentChatManager {
       const start = async () => {
         if (isRemoteNative) {
           const { bin, fallbackBin } = remoteBinSpec(rt.kind)
-          const args = buildStreamJsonArgs({
+          const spec = buildStreamJsonSpec({
             kind: rt.kind,
             prompt,
             nativeSessionId: rt.nativeSessionId,
@@ -1164,12 +1438,14 @@ export class AgentChatManager {
             isLocalNative: true,
             workspaceCwd: rt.cwd
           })
+          const mergedEnv = { ...remoteEnvFor(rt.kind), ...spec.env }
           const command = buildRemoteChatShellCommand({
             os: context.os,
             cwd: rt.cwd,
             bin,
             fallbackBin,
-            args
+            args: spec.args,
+            env: Object.keys(mergedEnv).length > 0 ? mergedEnv : undefined
           })
           const handle = await spawnRemoteChatProcess(this.deps.ssh, rt.sessionId, command, {
             onStdout: (chunk) => splitter.push(chunk),
@@ -1182,43 +1458,20 @@ export class AgentChatManager {
             }
           })
           rt.activeTurnProc = handle
+          if (spec.stdinPrompt !== undefined) handle.write(spec.stdinPrompt)
           handle.endInput()
           return
         }
 
         // Local or remote `local-bridge`
         const info = await this.ensureMcpBridge(rt, opts, context)
-        const spawnCwd = isLocal ? resolveLocalSpawnCwd(rt.cwd) : undefined
-        const profile = isLocal ? undefined : this.deps.ssh.getProfile(rt.sessionId)
-        const memoryKey = isLocal
-          ? deriveLocalAgentSessionId(spawnCwd)
-          : deriveAgentSessionId(rt.sessionId, profile)
-        const workspaceDir = isLocal
-          ? undefined
-          : resolveAgentWorkspaceDir(this.deps.dataRoot, memoryKey, {
-              hostLabel: context.hostname || 'remote',
-              connectionId: profile?.id
-            })
-        const extras: AgentLaunchExtras = {
-          model: effectiveModel,
-          preferences: opts.preferences,
-          effort: toAgentEffort(effectiveEffort),
-          resumeSessions: opts.preferences?.resumeSessions !== false,
-          dataRoot: this.deps.dataRoot,
-          workspaceDir,
-          ...(isLocal
-            ? {
-                nativeLocal: true,
-                spawnCwd,
-                appendSystemPrompt: buildLocalNativeMd(context, {
-                  cwd: spawnCwd,
-                  browserTools: opts.browserTools !== false,
-                  agentHandoff: false,
-                  toolPrefix: localBrowserToolPrefix(rt.kind)
-                })
-              }
-            : {})
-        }
+        const extras = this.buildLocalLaunchExtras(
+          rt,
+          opts,
+          context,
+          effectiveModel,
+          effectiveEffort
+        )
 
         // Prepare per-CLI isolated config/env (reuses existing launcher config setup)
         const prep = await this.prepareLocalConfigSpec(rt.kind, context, info, extras)
@@ -1231,7 +1484,7 @@ export class AgentChatManager {
             ? prep.args[mcpConfigIdx + 1]
             : undefined
 
-        const args = buildStreamJsonArgs({
+        const spec = buildStreamJsonSpec({
           kind: rt.kind,
           prompt,
           nativeSessionId: rt.nativeSessionId,
@@ -1243,9 +1496,9 @@ export class AgentChatManager {
           workspaceCwd: prep.cwd
         })
         const bin = assertAgentBinPath(rt.kind, prep.bin)
-        const env = withBinDirOnPath(prep.env, bin)
+        const env = withBinDirOnPath({ ...remoteEnvFor(rt.kind), ...prep.env, ...spec.env }, bin)
         const handle = spawnLocalChatProcess(
-          { bin, args, cwd: prep.cwd, env },
+          { bin, args: spec.args, cwd: prep.cwd, env },
           {
             onStdout: (chunk) => splitter.push(chunk),
             onStderr: (chunk) => {
@@ -1258,6 +1511,7 @@ export class AgentChatManager {
           }
         )
         rt.activeTurnProc = handle
+        if (spec.stdinPrompt !== undefined) handle.write(spec.stdinPrompt)
         handle.endInput()
       }
 
@@ -1283,31 +1537,6 @@ export class AgentChatManager {
       return
     }
     this.finishMessage(rt, msg, 'done')
-  }
-
-  private async resolveLocalBin(kind: AgentKind): Promise<string> {
-    switch (kind) {
-      case 'claude':
-        return resolveClaudeBin()
-      case 'codex':
-        return resolveCodexBin()
-      case 'opencode':
-        return resolveOpencodeBin()
-      case 'cursor':
-        return resolveCursorBin()
-      case 'antigravity':
-        return resolveAntigravityBin()
-      case 'grok':
-        return resolveGrokBin()
-      case 'kimi':
-        return resolveKimiBin()
-      case 'muse':
-        return resolveMuseBin()
-      case 'pi':
-        return resolvePiBin()
-      default:
-        return resolvePiBin()
-    }
   }
 
   private async prepareLocalConfigSpec(

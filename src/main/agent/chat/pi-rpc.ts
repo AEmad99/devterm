@@ -203,6 +203,10 @@ export class PiRpcClient {
     await this.request({ type: 'new_session' }, 8000)
   }
 
+  setCallbacks(cb: PiRpcCallbacks): void {
+    this.cb = cb
+  }
+
   async getState(): Promise<{ model?: string; provider?: string; thinkingLevel?: string }> {
     if (!this.alive) return {}
     const data = asObj(await this.request({ type: 'get_state' }, 5000))
@@ -217,6 +221,22 @@ export class PiRpcClient {
     }
   }
 
+  async getSessionStats(): Promise<Record<string, unknown> | null> {
+    if (!this.alive) return null
+    const data = asObj(await this.request({ type: 'get_session_stats' }, 5000))
+    return data ?? null
+  }
+
+  async setSessionName(name: string): Promise<boolean> {
+    if (!this.alive || !name.trim()) return false
+    try {
+      await this.request({ type: 'set_session_name', name: name.trim() }, 5000)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   async getAvailableModels(): Promise<AgentChatModelOption[]> {
     if (!this.alive) return []
     const data = asObj(await this.request({ type: 'get_available_models' }, 6000))
@@ -227,11 +247,13 @@ export class PiRpcClient {
       const modelId = asStr(m?.id)?.trim()
       if (!modelId) continue
       const provider = asStr(m?.provider)?.trim() || undefined
+      const supportsReasoning = m?.reasoning === true || m?.thinking === true
       out.push({
         id: provider ? `${provider}/${modelId}` : modelId,
         label: asStr(m?.name)?.trim() || modelId,
         provider,
-        group: provider
+        group: provider,
+        ...(supportsReasoning ? { reasoningLevels: ['off', 'minimal', 'low', 'medium', 'high'] } : {})
       })
     }
     return out

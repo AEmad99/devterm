@@ -573,7 +573,7 @@ export function registerGitIpc(ssh: SSHManager, getWindow: () => BrowserWindow |
 
   const watched = new Map<
     string,
-    { target: { sessionId?: string; path: string }; paused: boolean }
+    { target: { sessionId?: string; path: string }; paused: boolean; refCount: number }
   >()
   const lastPushed = new Map<string, string>()
   // A tick awaits one remote exec per target (up to 30s); never let ticks
@@ -622,12 +622,24 @@ export function registerGitIpc(ssh: SSHManager, getWindow: () => BrowserWindow |
     }
   }
   ipcMain.on(IPC.gitOnChangeAdd, (_e, target: { sessionId?: string; path: string }) => {
-    watched.set(cacheKey(target.sessionId, target.path), { target, paused: false })
+    const k = cacheKey(target.sessionId, target.path)
+    const cur = watched.get(k)
+    if (cur) {
+      cur.refCount++
+      cur.paused = false
+    } else {
+      watched.set(k, { target, paused: false, refCount: 1 })
+    }
   })
   ipcMain.on(IPC.gitOnChangeRemove, (_e, target: { sessionId?: string; path: string }) => {
     const k = cacheKey(target.sessionId, target.path)
-    watched.delete(k)
-    lastPushed.delete(k)
+    const cur = watched.get(k)
+    if (!cur) return
+    cur.refCount--
+    if (cur.refCount <= 0) {
+      watched.delete(k)
+      lastPushed.delete(k)
+    }
   })
   ipcMain.on(
     IPC.gitOnChangeSetPaused,

@@ -1415,6 +1415,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.gsearch-mark {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--fg);
+  border-radius: 3px;
+  padding: 0 2px;
+}
 .gsearch-foot {
   display: flex;
   justify-content: space-between;

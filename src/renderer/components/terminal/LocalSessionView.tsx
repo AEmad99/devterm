@@ -1,12 +1,13 @@
-import { memo, useEffect, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useState } from 'react'
 import type { AgentKind } from '@shared/types'
 import { useSessions, type Session } from '../../store/sessions'
 import { useSettings } from '../../store/settings'
 import TerminalView from './TerminalView'
-import AgentPane from '../agent/AgentPane'
-import AgentActivityPanel from '../agent/AgentActivityPanel'
 import { AGENT_BRIDGE_POLICY } from '../../lib/agent-ui'
 import { useBridgeActivity } from '../../lib/bridge-activity'
+
+const AgentPane = lazy(() => import('../agent/AgentPane'))
+const AgentActivityPanel = lazy(() => import('../agent/AgentActivityPanel'))
 
 /**
  * A local session: the shell is a normal PTY. Open Agent lives on the pane
@@ -28,7 +29,7 @@ function LocalSessionView({ session, hibernated }: { session: Session; hibernate
     if (session.agentKind) setAgentKind(session.agentKind)
   }, [session.agentKind])
 
-  const { entries } = useBridgeActivity(session.id)
+  const { entries } = useBridgeActivity(session.id, agentAlive)
   useEffect(() => {
     if (!agentAlive) return
     const latest = entries[entries.length - 1]
@@ -53,14 +54,16 @@ function LocalSessionView({ session, hibernated }: { session: Session; hibernate
             className={agentDocked ? 'view-layer' : 'agent-ui-stash term-hidden'}
             aria-hidden={!agentDocked}
           >
-            <AgentPane
-              sessionId={session.id}
-              kind={agentKind}
-              mode={AGENT_BRIDGE_POLICY}
-              active={agentDocked}
-              closeOnUnmount={false}
-              mirrorToStore
-            />
+            <Suspense fallback={null}>
+              <AgentPane
+                sessionId={session.id}
+                kind={agentKind}
+                mode={AGENT_BRIDGE_POLICY}
+                active={agentDocked}
+                closeOnUnmount={false}
+                mirrorToStore
+              />
+            </Suspense>
           </div>
         )}
       </div>
@@ -78,10 +81,12 @@ function LocalSessionView({ session, hibernated }: { session: Session; hibernate
             <span>{agentActivityCollapsed ? 'Activity' : 'Hide activity'}</span>
           </button>
           {!agentActivityCollapsed && (
-            <AgentActivityPanel
-              sessionId={session.id}
-              hostLabel={session.context?.hostname ?? session.title}
-            />
+            <Suspense fallback={null}>
+              <AgentActivityPanel
+                sessionId={session.id}
+                hostLabel={session.context?.hostname ?? session.title}
+              />
+            </Suspense>
           )}
         </div>
       )}

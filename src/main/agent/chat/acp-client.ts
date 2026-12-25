@@ -380,26 +380,72 @@ export class AcpClient {
       }
     })
 
-    await this.request(
-      'initialize',
-      {
-        protocolVersion: 1,
-        clientInfo: { name: 'DevTerm', version: '1.10.0' },
-        clientCapabilities: {}
-      },
-      12_000
-    )
-
-    const sessionRes = asObj(
+    const initRes = asObj(
       await this.request(
-        'session/new',
+        'initialize',
         {
-          cwd: opts.cwd,
-          mcpServers: opts.mcpServers ?? []
+          protocolVersion: 1,
+          clientInfo: { name: 'DevTerm', version: '1.11.0' },
+          clientCapabilities: {}
         },
-        15_000
+        12_000
       )
     )
+
+    const authMethodIds: string[] = Array.isArray(initRes?.authMethods)
+      ? initRes.authMethods
+          .map((m) => asStr(asObj(m)?.id)?.trim() || '')
+          .filter(Boolean)
+      : []
+
+    // Some ACP servers (notably `cursor-agent acp` with `cursor_login`) require
+    // `authenticate` before `session/new`. Run it proactively when advertised as
+    // `cursor_login`, or reactively if `session/new` rejects with auth-required.
+    const tryAuthenticate = async (): Promise<boolean> => {
+      const preferred =
+        authMethodIds.find((id) => /login|oauth|token|cursor/i.test(id)) ?? authMethodIds[0]
+      if (!preferred) return false
+      try {
+        await this.request('authenticate', { methodId: preferred }, 10_000)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    if (authMethodIds.includes('cursor_login')) {
+      await tryAuthenticate()
+    }
+
+    const openSession = async (): Promise<Record<string, unknown> | undefined> =>
+      asObj(
+        await this.request(
+          'session/new',
+          {
+            cwd: opts.cwd,
+            mcpServers: opts.mcpServers ?? []
+          },
+          15_000
+        )
+      )
+
+    let sessionRes: Record<string, unknown> | undefined
+    try {
+      sessionRes = await openSession()
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (/auth|login|unauthoriz|credential/i.test(msg) && authMethodIds.length > 0) {
+        const authed = await tryAuthenticate()
+        if (authed) {
+          sessionRes = await openSession()
+        } else {
+          throw err
+        }
+      } else {
+        throw err
+      }
+    }
+
     const sid = asStr(sessionRes?.sessionId)
     if (!sid) {
       throw new Error('ACP agent did not return a sessionId from session/new')
@@ -668,7 +714,18 @@ export class AcpClient {
       return
     }
 
-    if (kind === 'config_option_update') {
+    if (kind === 'available_models_update' || kind === 'models_update') {
+      const parsed = parseAcpModels(update.models ?? update)
+      const catalogUpdate: AcpCatalogUpdate = {}
+      if (parsed.available?.length) catalogUpdate.availableModels = parsed.available
+      if (parsed.current) catalogUpdate.model = parsed.current
+      if (Object.keys(catalogUpdate).length > 0) {
+        this.cb.onCatalogUpdate?.(catalogUpdate)
+      }
+      return
+    }
+
+    if (kind === 'config_option_update' || kind === 'config_options_update') {
       const parsed = parseAcpConfigOptions(update.configOptions)
       if (parsed.modelConfigId) this.modelConfigId = parsed.modelConfigId
       if (parsed.effortConfigId) this.effortConfigId = parsed.effortConfigId

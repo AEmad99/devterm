@@ -19,6 +19,22 @@
 const ANSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)|\x1b[ -/]*[0-~]/g
 const CONTROL_RE = /[\x00-\x08\x0a-\x1f\x7f]/g
 
+function hasControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if ((c < 0x20 && c !== 0x09) || c === 0x7f) return true
+  }
+  return false
+}
+
 export function stripAnsi(text: string): string {
-  return text.replace(ANSI_RE, '').replace(CONTROL_RE, '')
+  if (!text) return ''
+  let out = text
+  if (out.indexOf('\x1b') !== -1) {
+    out = out.replace(ANSI_RE, '')
+  }
+  if (hasControlChar(out)) {
+    out = out.replace(CONTROL_RE, '')
+  }
+  return out
 }

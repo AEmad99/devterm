@@ -72,25 +72,7 @@
   }
 }
 
-/* Ambient backdrop drift — very slow, transform-only counter-motion on the two
-   blooms for a living-glass feel. Gated by prefers-reduced-motion below; the
-   static base transforms live on .app::before / ::after. */
-@keyframes dt-ambient-a {
-  from {
-    transform: translate3d(-3%, -2%, 0) scale(1.06);
-  }
-  to {
-    transform: translate3d(4%, 3%, 0) scale(1.14);
-  }
-}
-@keyframes dt-ambient-b {
-  from {
-    transform: translate3d(3%, 2%, 0) scale(1.08);
-  }
-  to {
-    transform: translate3d(-4%, -3%, 0) scale(1);
-  }
-}
+/* Ambient backdrop blooms remain static (see base.css, gated to data-glass="on"). */
 
 @media (prefers-reduced-motion: no-preference) {
   /* --- Ambient backdrop blooms drift slowly for a living-glass feel. Long,

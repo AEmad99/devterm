@@ -147,12 +147,6 @@ export function attachClipboard(
   // copy-or-paste with a real menu so Copy / Paste are discoverable and the
   // selection is never destroyed without the user's intent.
   let menuEl: HTMLDivElement | null = null
-  const closeMenu = () => {
-    if (menuEl) {
-      menuEl.remove()
-      menuEl = null
-    }
-  }
   const onDocDown = (ev: MouseEvent) => {
     if (!menuEl) return
     if (ev.target instanceof Node && menuEl.contains(ev.target)) return
@@ -162,9 +156,15 @@ export function attachClipboard(
     if (ev.key === 'Escape') closeMenu()
   }
   const onWinBlur = () => closeMenu()
-  document.addEventListener('mousedown', onDocDown, true)
-  document.addEventListener('keydown', onDocKey)
-  window.addEventListener('blur', onWinBlur)
+  const closeMenu = () => {
+    if (menuEl) {
+      menuEl.remove()
+      menuEl = null
+      document.removeEventListener('mousedown', onDocDown, true)
+      document.removeEventListener('keydown', onDocKey)
+      window.removeEventListener('blur', onWinBlur)
+    }
+  }
 
   const openContextMenu = (x: number, y: number) => {
     closeMenu()
@@ -232,6 +232,9 @@ export function attachClipboard(
     if (overflowX > 0) menu.style.left = `${Math.max(4, x - overflowX - 4)}px`
     if (overflowY > 0) menu.style.top = `${Math.max(4, y - overflowY - 4)}px`
     menuEl = menu
+    document.addEventListener('mousedown', onDocDown, true)
+    document.addEventListener('keydown', onDocKey)
+    window.addEventListener('blur', onWinBlur)
   }
 
   const onContextMenu = (e: MouseEvent) => {

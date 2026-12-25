@@ -2093,12 +2093,69 @@ body.agent-float-body,
 }
 
 .agent-chat-md pre {
+  position: relative;
   margin: 0.65em 0;
   padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
   border-radius: 10px;
   background: color-mix(in srgb, var(--panel) 85%, #000 15%);
   overflow-x: auto;
+}
+
+.agent-chat-code-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  color: var(--muted);
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.4;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.agent-chat-md pre:hover .agent-chat-code-copy,
+.agent-chat-code-copy:focus-visible,
+.agent-chat-code-copy.is-copied {
+  opacity: 1;
+}
+
+.agent-chat-code-copy:hover,
+.agent-chat-code-copy.is-copied {
+  color: var(--fg);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+
+.agent-chat-jump-bottom {
+  position: absolute;
+  top: -34px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.agent-chat-jump-bottom:hover {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+  background: color-mix(in srgb, var(--panel) 90%, var(--accent) 10%);
 }
 
 .agent-chat-md pre code {
@@ -2712,6 +2769,31 @@ body.agent-float-body,
   color: var(--fg);
   font: inherit;
   font-size: 12px;
+}
+
+.agent-chat-model-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.agent-chat-model-refresh:hover:not(:disabled) {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+}
+
+.agent-chat-model-refresh:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .agent-chat-model-list {

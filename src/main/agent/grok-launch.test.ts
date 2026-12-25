@@ -54,7 +54,7 @@ describe('grok launch', () => {
         '--model',
         'luna',
         '--effort',
-        'max',
+        'xhigh',
         'implement the plan'
       ])
       assert.equal(valid.promptDelivered, true)

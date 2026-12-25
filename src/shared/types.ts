@@ -1420,7 +1420,11 @@ export interface DevTermApi {
     rename(from: string, to: string): Promise<void>
     delete(path: string): Promise<void>
     readFile(path: string): Promise<FileContent>
-    writeFile(path: string, content: string): Promise<{ mtimeMs: number; size: number }>
+    writeFile(
+      path: string,
+      content: string,
+      expectedMtimeMs?: number
+    ): Promise<{ mtimeMs: number; size: number }>
     /** Start watching a directory for live changes; resolves to a watch id. */
     watch(path: string): Promise<string>
     /** Stop a watch started with `watch`. */
@@ -1441,7 +1445,8 @@ export interface DevTermApi {
     writeFile(
       sessionId: string,
       path: string,
-      content: string
+      content: string,
+      expectedMtimeMs?: number
     ): Promise<{ mtimeMs: number; size: number }>
     /** Start watching a remote directory for live changes; resolves to a watch id. */
     watch(sessionId: string, path: string): Promise<string>
@@ -1516,7 +1521,14 @@ export interface DevTermApi {
       limit?: number
       forceRefresh?: boolean
     }): Promise<WorkspaceFileSearchResult>
-    getCatalog(opts: { sessionId: string; kind: AgentKind }): Promise<AgentChatCatalog>
+    getCatalog(opts: {
+      sessionId: string
+      kind: AgentKind
+      sessionKind?: 'local' | 'remote'
+      executionMode?: AgentExecutionMode
+      cwd?: string
+      forceRefresh?: boolean
+    }): Promise<AgentChatCatalog>
     setModel(sessionId: string, model: string, kind?: AgentKind): Promise<AgentChatState | null>
     setEffort(sessionId: string, effort: string, kind?: AgentKind): Promise<AgentChatState | null>
     compact(sessionId: string): Promise<{ ok: boolean; error?: string }>

@@ -857,8 +857,25 @@ export function registerAgentIpc(
 
   ipcMain.handle(
     IPC.agentChatGetCatalog,
-    async (_e, opts: { sessionId: string; kind: AgentOpenOpts['kind'] }) =>
-      chatManager.getCatalog(opts.sessionId, opts.kind)
+    async (
+      _e,
+      opts: {
+        sessionId: string
+        kind: AgentOpenOpts['kind']
+        sessionKind?: 'local' | 'remote'
+        executionMode?: AgentExecutionMode
+        cwd?: string
+        forceRefresh?: boolean
+      }
+    ) =>
+      chatManager.getCatalog({
+        sessionId: opts.sessionId,
+        kind: opts.kind,
+        sessionKind: opts.sessionKind,
+        executionMode: opts.executionMode,
+        cwd: opts.cwd ?? cwds.get(opts.sessionId),
+        forceRefresh: opts.forceRefresh
+      })
   )
 
   ipcMain.handle(

@@ -36,45 +36,68 @@ function clampInteger(value: number | undefined, fallback: number, max: number):
   return Math.max(1, Math.min(max, Math.floor(value as number)))
 }
 
+/** Fast UTF-8 byte length: skips Buffer.byteLength FFI call for pure-ASCII strings. */
 function utf8Bytes(value: string): number {
-  return Buffer.byteLength(value, 'utf8')
+  const len = value.length
+  for (let i = 0; i < len; i++) {
+    if (value.charCodeAt(i) > 0x7f) return Buffer.byteLength(value, 'utf8')
+  }
+  return len
 }
 
-/** Return the longest suffix whose UTF-8 representation fits maxBytes. */
-function suffixWithinBytes(value: string, maxBytes: number): string {
+/**
+ * Return the longest suffix whose UTF-8 representation fits `maxBytes`.
+ * Scans backwards directly by UTF-16 code units in O(maxBytes) with zero
+ * intermediate string slices (replaces O(log N) full-slice binary search).
+ */
+export function suffixWithinBytes(value: string, maxBytes: number): string {
   if (!value || maxBytes <= 0) return ''
-  if (utf8Bytes(value) <= maxBytes) return value
+  // Fast upper bound: each UTF-16 code unit encodes to at most 3 UTF-8 bytes
+  // (surrogate pairs = 2 code units = 4 bytes = 2 bytes/unit).
+  if (value.length * 3 <= maxBytes) return value
 
-  let low = 0
-  let high = value.length
-  while (low < high) {
-    const mid = Math.floor((low + high) / 2)
-    if (utf8Bytes(value.slice(mid)) <= maxBytes) high = mid
-    else low = mid + 1
+  let bytes = 0
+  let start = value.length
+  while (start > 0) {
+    const code = value.charCodeAt(start - 1)
+    let unitBytes: number
+    let step = 1
+    if (code <= 0x7f) {
+      unitBytes = 1
+    } else if (code <= 0x7ff) {
+      unitBytes = 2
+    } else if (code >= 0xdc00 && code <= 0xdfff && start >= 2) {
+      const prev = value.charCodeAt(start - 2)
+      if (prev >= 0xd800 && prev <= 0xdbff) {
+        unitBytes = 4
+        step = 2
+      } else {
+        unitBytes = 3
+      }
+    } else {
+      unitBytes = 3
+    }
+    if (bytes + unitBytes > maxBytes) break
+    bytes += unitBytes
+    start -= step
   }
-
-  // Do not begin the suffix on the second half of a UTF-16 surrogate pair.
-  let start = low
-  if (start > 0 && start < value.length) {
-    const code = value.charCodeAt(start)
-    if (code >= 0xdc00 && code <= 0xdfff) start++
-  }
-  return value.slice(start)
+  return start === 0 ? value : value.slice(start)
 }
 
 export class OutputRingBuffer {
   private maxLines: number
   private maxBytes: number
-  private slots: Array<string | undefined>
+  private slots: Array<string | undefined> = []
+  private slotBytes: number[] = []
   private start = 0
   private size = 0
   private partial = ''
+  private partialBytes = 0
   private bytes = 0
 
   constructor(options: OutputRingOptions = {}) {
     this.maxLines = clampInteger(options.maxLines, DEFAULT_OUTPUT_RING_LINES, MAX_OUTPUT_RING_LINES)
     this.maxBytes = clampInteger(options.maxBytes, DEFAULT_OUTPUT_RING_BYTES, MAX_OUTPUT_RING_BYTES)
-    this.slots = new Array<string | undefined>(this.maxLines)
   }
 
   get lineCapacity(): number {
@@ -101,32 +124,49 @@ export class OutputRingBuffer {
   append(data: string): void {
     if (!data) return
 
-    const combined = this.partial + data
-    // The unterminated tail is being re-parsed as part of the next chunk, so
-    // replace its previous byte contribution rather than counting it twice.
-    this.bytes -= utf8Bytes(this.partial)
-    this.partial = ''
+    const firstNl = data.indexOf('\n')
+    if (firstNl < 0) {
+      // Fast path: chunk contains no newline — extend partial directly.
+      const addBytes = utf8Bytes(data)
+      this.partial = this.partial ? this.partial + data : data
+      this.partialBytes += addBytes
+      this.bytes += addBytes
+      this.trim()
+      return
+    }
 
-    let lineStart = 0
-    while (true) {
-      const newline = combined.indexOf('\n', lineStart)
+    // Complete the pending partial line with the prefix up to the first LF.
+    const firstLine = this.partial ? this.partial + data.slice(0, firstNl + 1) : data.slice(0, firstNl + 1)
+    this.bytes -= this.partialBytes
+    this.partial = ''
+    this.partialBytes = 0
+    this.pushCompleteLine(firstLine)
+
+    let lineStart = firstNl + 1
+    while (lineStart < data.length) {
+      const newline = data.indexOf('\n', lineStart)
       if (newline < 0) break
-      this.pushCompleteLine(combined.slice(lineStart, newline + 1))
+      this.pushCompleteLine(data.slice(lineStart, newline + 1))
       lineStart = newline + 1
     }
-    this.partial = combined.slice(lineStart)
-    this.bytes += utf8Bytes(this.partial)
+    if (lineStart < data.length) {
+      this.partial = data.slice(lineStart)
+      this.partialBytes = utf8Bytes(this.partial)
+      this.bytes += this.partialBytes
+    }
     this.trim()
   }
 
   /** Return the retained raw stream in chronological order. */
   replay(): string {
     if (this.size === 0) return this.partial
-    const lines: string[] = new Array(this.size)
+    const lines: string[] = new Array(this.size + (this.partial ? 1 : 0))
+    const cap = this.slots.length
     for (let i = 0; i < this.size; i++) {
-      lines[i] = this.slots[(this.start + i) % this.maxLines] ?? ''
+      lines[i] = this.slots[(this.start + i) % cap] ?? ''
     }
-    return lines.join('') + this.partial
+    if (this.partial) lines[this.size] = this.partial
+    return lines.join('')
   }
 
   /** Change limits without discarding newer output unnecessarily. */
@@ -136,10 +176,11 @@ export class OutputRingBuffer {
     if (nextLines !== this.maxLines) {
       const retained = this.completeLines().slice(-nextLines)
       this.maxLines = nextLines
-      this.slots = new Array<string | undefined>(nextLines)
+      this.slots = []
+      this.slotBytes = []
       this.start = 0
       this.size = 0
-      this.bytes = utf8Bytes(this.partial)
+      this.bytes = this.partialBytes
       for (const line of retained) this.pushCompleteLine(line)
     }
     this.maxBytes = nextBytes
@@ -147,17 +188,20 @@ export class OutputRingBuffer {
   }
 
   clear(): void {
-    this.slots.fill(undefined)
+    this.slots = []
+    this.slotBytes = []
     this.start = 0
     this.size = 0
     this.partial = ''
+    this.partialBytes = 0
     this.bytes = 0
   }
 
   private completeLines(): string[] {
     const out: string[] = new Array(this.size)
+    const cap = this.slots.length
     for (let i = 0; i < this.size; i++) {
-      out[i] = this.slots[(this.start + i) % this.maxLines] ?? ''
+      out[i] = this.slots[(this.start + i) % cap] ?? ''
     }
     return out
   }
@@ -165,12 +209,36 @@ export class OutputRingBuffer {
   private pushCompleteLine(line: string): void {
     const lineBytes = utf8Bytes(line)
     if (this.size < this.maxLines) {
-      this.slots[(this.start + this.size) % this.maxLines] = line
+      if (this.slots.length < this.maxLines && this.start === 0) {
+        this.slots.push(line)
+        this.slotBytes.push(lineBytes)
+      } else {
+        if (this.slots.length < this.maxLines) {
+          // Linearize before growing to maxLines so modulo indexing stays valid.
+          const ordered = this.completeLines()
+          const orderedBytes: number[] = new Array(this.size)
+          const oldCap = this.slots.length
+          for (let i = 0; i < this.size; i++) {
+            orderedBytes[i] = this.slotBytes[(this.start + i) % oldCap] ?? 0
+          }
+          ordered.push(line)
+          orderedBytes.push(lineBytes)
+          this.slots = ordered
+          this.slotBytes = orderedBytes
+          this.start = 0
+          this.size++
+          this.bytes += lineBytes
+          return
+        }
+        const idx = (this.start + this.size) % this.maxLines
+        this.slots[idx] = line
+        this.slotBytes[idx] = lineBytes
+      }
       this.size++
     } else {
-      const old = this.slots[this.start] ?? ''
-      this.bytes -= utf8Bytes(old)
+      this.bytes -= this.slotBytes[this.start] ?? 0
       this.slots[this.start] = line
+      this.slotBytes[this.start] = lineBytes
       this.start = (this.start + 1) % this.maxLines
     }
     this.bytes += lineBytes
@@ -178,18 +246,24 @@ export class OutputRingBuffer {
 
   private removeOldest(): void {
     if (this.size === 0) return
-    const old = this.slots[this.start] ?? ''
+    const cap = this.slots.length
+    this.bytes -= this.slotBytes[this.start] ?? 0
     this.slots[this.start] = undefined
-    this.start = (this.start + 1) % this.maxLines
+    this.slotBytes[this.start] = 0
+    this.start = (this.start + 1) % cap
     this.size--
-    this.bytes -= utf8Bytes(old)
+    if (this.size === 0) {
+      this.start = 0
+    }
   }
 
   private replaceOldest(line: string): void {
     if (this.size === 0) return
-    const old = this.slots[this.start] ?? ''
+    const nextBytes = utf8Bytes(line)
+    const oldBytes = this.slotBytes[this.start] ?? 0
     this.slots[this.start] = line
-    this.bytes += utf8Bytes(line) - utf8Bytes(old)
+    this.slotBytes[this.start] = nextBytes
+    this.bytes += nextBytes - oldBytes
   }
 
   private trim(): void {
@@ -200,21 +274,24 @@ export class OutputRingBuffer {
     // larger than the byte cap, keep its newest suffix rather than allowing a
     // single command to make the ring unbounded.
     while (this.bytes > this.maxBytes && this.size > 0) {
-      const oldest = this.slots[this.start] ?? ''
-      const oldestBytes = utf8Bytes(oldest)
+      const oldestBytes = this.slotBytes[this.start] ?? 0
       const bytesWithoutOldest = this.bytes - oldestBytes
       const allowed = this.maxBytes - bytesWithoutOldest
       if (allowed <= 0) {
         this.removeOldest()
         continue
       }
-      if (oldestBytes > allowed) this.replaceOldest(suffixWithinBytes(oldest, allowed))
+      if (oldestBytes > allowed) {
+        const oldest = this.slots[this.start] ?? ''
+        this.replaceOldest(suffixWithinBytes(oldest, allowed))
+      }
       break
     }
 
     if (this.bytes > this.maxBytes && this.size === 0) {
       this.partial = suffixWithinBytes(this.partial, this.maxBytes)
-      this.bytes = utf8Bytes(this.partial)
+      this.partialBytes = utf8Bytes(this.partial)
+      this.bytes = this.partialBytes
     }
   }
 }
@@ -238,9 +315,8 @@ export class OutputRingStore {
   private maxBytes: number
 
   constructor(options: OutputRingOptions = {}) {
-    const ring = new OutputRingBuffer(options)
-    this.maxLines = ring.lineCapacity
-    this.maxBytes = ring.byteCapacity
+    this.maxLines = clampInteger(options.maxLines, DEFAULT_OUTPUT_RING_LINES, MAX_OUTPUT_RING_LINES)
+    this.maxBytes = clampInteger(options.maxBytes, DEFAULT_OUTPUT_RING_BYTES, MAX_OUTPUT_RING_BYTES)
   }
 
   append(id: string, data: string): void {
@@ -253,10 +329,10 @@ export class OutputRingStore {
 
   setLimits(options: OutputRingOptions): void {
     if (options.maxLines !== undefined) {
-      this.maxLines = new OutputRingBuffer({ maxLines: options.maxLines }).lineCapacity
+      this.maxLines = clampInteger(options.maxLines, this.maxLines, MAX_OUTPUT_RING_LINES)
     }
     if (options.maxBytes !== undefined) {
-      this.maxBytes = new OutputRingBuffer({ maxBytes: options.maxBytes }).byteCapacity
+      this.maxBytes = clampInteger(options.maxBytes, this.maxBytes, MAX_OUTPUT_RING_BYTES)
     }
     for (const ring of this.rings.values()) {
       ring.setLimits({ maxLines: this.maxLines, maxBytes: this.maxBytes })

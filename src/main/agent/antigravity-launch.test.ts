@@ -195,7 +195,7 @@ describe('Antigravity CLI launch', () => {
     assert.equal(antigravityEffort('low'), 'low')
     assert.equal(antigravityEffort('medium'), 'medium')
     assert.equal(antigravityEffort('high'), 'high')
-    assert.equal(antigravityEffort('max'), 'high')
+    assert.equal(antigravityEffort('max'), 'xhigh')
     assert.equal(antigravityEffort(undefined), undefined)
     assert.equal(antigravityEffort('turbo'), undefined)
   })
@@ -217,7 +217,7 @@ describe('Antigravity CLI launch', () => {
     )
     try {
       assert.equal(spec.args[spec.args.indexOf('--model') + 1], 'Gemini 3.5 Flash (Low)')
-      assert.equal(spec.args[spec.args.indexOf('--effort') + 1], 'high')
+      assert.equal(spec.args[spec.args.indexOf('--effort') + 1], 'xhigh')
       // A bare positional prompt keeps the session interactive (only -p is
       // headless), so it must be the trailing arg.
       assert.equal(spec.args[spec.args.length - 1], 'implement the plan')

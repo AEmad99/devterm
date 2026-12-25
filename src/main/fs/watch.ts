@@ -9,8 +9,10 @@ import { listLocal } from './local'
 const DEBOUNCE_MS = 150
 // fs.watch is best-effort: it can miss events on Windows, network shares, and
 // some FUSE mounts. A slow safety poll guarantees the listing still converges
-// even when the OS never fires an event.
-const SAFETY_POLL_MS = 4000
+// even when the OS never fires an event. When fs.watch succeeds we back off
+// to 10s to avoid pointless re-statting of large directories.
+const SAFETY_POLL_WATCHED_MS = 10_000
+const SAFETY_POLL_FALLBACK_MS = 4000
 
 /**
  * A content signature for a directory listing: name/type/size/mtime of each
@@ -27,8 +29,11 @@ export function dirSignature(l: DirListing): string {
 interface LocalWatch {
   watcher?: FSWatcher
   debounce?: NodeJS.Timeout
-  poll: NodeJS.Timeout
+  poll?: NodeJS.Timeout
   lastSig: string
+  inFlight: boolean
+  pending: boolean
+  stopped: boolean
 }
 
 function emptyLocalListing(path: string): DirListing {
@@ -40,7 +45,7 @@ function emptyLocalListing(path: string): DirListing {
 /**
  * Watches local directories and pushes a fresh listing whenever the directory's
  * contents change. Each watch is event-driven (fs.watch) with a low-frequency
- * safety poll as a backstop, and emits only on a real content change.
+ * non-overlapping safety poll as a backstop, and emits only on a real content change.
  */
 export class FsWatchManager {
   private watches = new Map<string, LocalWatch>()
@@ -55,42 +60,86 @@ export class FsWatchManager {
     } catch {
       /* unreadable now; the first successful re-list will establish it */
     }
-    const w: LocalWatch = { lastSig, poll: undefined as unknown as NodeJS.Timeout }
+    const w: LocalWatch = {
+      lastSig,
+      inFlight: false,
+      pending: false,
+      stopped: false
+    }
+
+    let pollIntervalMs = SAFETY_POLL_FALLBACK_MS
+    const scheduleNextPoll = () => {
+      if (w.stopped) return
+      if (w.poll) clearTimeout(w.poll)
+      w.poll = setTimeout(() => {
+        w.poll = undefined
+        void relist()
+      }, pollIntervalMs)
+      w.poll.unref?.()
+    }
 
     const relist = async () => {
+      if (w.stopped) return
+      if (w.inFlight) {
+        w.pending = true
+        return
+      }
+      w.inFlight = true
       try {
         const listing = await listLocal(path)
+        if (w.stopped) return
         const sig = dirSignature(listing)
         if (sig !== w.lastSig) {
           w.lastSig = sig
           this.emit(id, listing)
         }
       } catch {
-        this.emit(id, emptyLocalListing(path))
-        this.stop(id)
+        if (!w.stopped) {
+          this.emit(id, emptyLocalListing(path))
+          this.stop(id)
+        }
+        return
+      } finally {
+        w.inFlight = false
       }
+      if (w.pending && !w.stopped) {
+        w.pending = false
+        void relist()
+        return
+      }
+      scheduleNextPoll()
     }
+
     const schedule = () => {
+      if (w.stopped) return
       if (w.debounce) clearTimeout(w.debounce)
-      w.debounce = setTimeout(relist, DEBOUNCE_MS)
+      w.debounce = setTimeout(() => {
+        w.debounce = undefined
+        void relist()
+      }, DEBOUNCE_MS)
     }
 
     try {
       w.watcher = fsWatch(path, { persistent: false }, () => schedule())
-      w.watcher.on('error', () => schedule())
+      w.watcher.on('error', () => {
+        pollIntervalMs = SAFETY_POLL_FALLBACK_MS
+        schedule()
+      })
+      pollIntervalMs = SAFETY_POLL_WATCHED_MS
     } catch {
       /* platform/path does not support fs.watch; the poll covers it */
     }
-    w.poll = setInterval(relist, SAFETY_POLL_MS)
     this.watches.set(id, w)
+    scheduleNextPoll()
     return id
   }
 
   stop(id: string): void {
     const w = this.watches.get(id)
     if (!w) return
+    w.stopped = true
     if (w.debounce) clearTimeout(w.debounce)
-    clearInterval(w.poll)
+    if (w.poll) clearTimeout(w.poll)
     try {
       w.watcher?.close()
     } catch {

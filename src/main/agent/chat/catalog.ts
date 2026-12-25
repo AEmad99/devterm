@@ -21,7 +21,17 @@ export const BUILTIN_CHAT_COMMANDS: readonly AgentChatSlashCommand[] = [
     name: 'effort',
     description: 'Set reasoning effort level',
     source: 'builtin',
-    argsHint: '[low|medium|high|max]'
+    argsHint: '[low|medium|high|xhigh|max]'
+  },
+  {
+    name: 'status',
+    description: 'Show active agent, model, protocol, and workspace status',
+    source: 'builtin'
+  },
+  {
+    name: 'session',
+    description: 'Inspect current chat session stats and identifiers',
+    source: 'builtin'
   },
   {
     name: 'clear',
@@ -31,7 +41,8 @@ export const BUILTIN_CHAT_COMMANDS: readonly AgentChatSlashCommand[] = [
   {
     name: 'compact',
     description: 'Compact conversation context to free tokens',
-    source: 'builtin'
+    source: 'builtin',
+    argsHint: '[focus]'
   },
   {
     name: 'cli',
@@ -54,12 +65,12 @@ const AGENT_DEFAULT_EFFORTS: Record<AgentKind, readonly string[]> = {
   devterm: ['off', 'minimal', 'low', 'medium', 'high'],
   pi: ['off', 'minimal', 'low', 'medium', 'high'],
   claude: ['low', 'medium', 'high', 'max'],
-  codex: ['low', 'medium', 'high', 'max'],
+  codex: ['low', 'medium', 'high', 'xhigh'],
   opencode: ['low', 'medium', 'high'],
   kimi: ['low', 'medium', 'high'],
-  grok: ['low', 'medium', 'high'],
-  antigravity: ['low', 'medium', 'high'],
-  muse: ['low', 'medium', 'high', 'max'],
+  grok: ['low', 'medium', 'high', 'xhigh'],
+  antigravity: ['low', 'medium', 'high', 'xhigh'],
+  muse: ['low', 'medium', 'high', 'xhigh', 'max'],
   cursor: ['low', 'medium', 'high']
 }
 
@@ -67,120 +78,194 @@ const AGENT_DEFAULT_MODELS: Record<AgentKind, readonly AgentChatModelOption[]> =
   devterm: [],
   pi: [],
   claude: [
-    { id: 'sonnet', label: 'Claude Sonnet (latest)', group: 'Anthropic' },
-    { id: 'opus', label: 'Claude Opus (latest)', group: 'Anthropic' },
-    { id: 'haiku', label: 'Claude Haiku (latest)', group: 'Anthropic' }
+    { id: 'sonnet', label: 'Claude Sonnet (latest alias)', group: 'Anthropic' },
+    { id: 'opus', label: 'Claude Opus (latest alias)', group: 'Anthropic' },
+    { id: 'haiku', label: 'Claude Haiku (latest alias)', group: 'Anthropic' },
+    { id: 'claude-opus-5-6', label: 'Claude Opus 5.6', group: 'Anthropic' },
+    { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6', group: 'Anthropic' },
+    { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', group: 'Anthropic' },
+    { id: 'claude-fable-5-2', label: 'Claude Fable 5.2', group: 'Anthropic' },
+    { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', group: 'Anthropic' },
+    { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', group: 'Anthropic' }
   ],
   codex: [
-    { id: 'gpt-5', label: 'GPT-5', group: 'OpenAI' },
-    { id: 'gpt-5-codex', label: 'GPT-5 Codex', group: 'OpenAI' },
-    { id: 'o3', label: 'o3', group: 'OpenAI' },
-    { id: 'o4-mini', label: 'o4-mini', group: 'OpenAI' }
+    { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', group: 'OpenAI' },
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', group: 'OpenAI' },
+    { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', group: 'OpenAI' },
+    { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', group: 'OpenAI' },
+    { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', group: 'OpenAI' },
+    { id: 'gpt-5.4', label: 'GPT-5.4', group: 'OpenAI' }
   ],
   antigravity: [
-    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', group: 'Google' },
-    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', group: 'Google' },
-    { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5', group: 'Partner' },
-    { id: 'claude-opus-4-5', label: 'Claude Opus 4.5', group: 'Partner' }
+    { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Auto)', group: 'Google' },
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon', group: 'Google' },
+    { id: 'gemini-helium', label: 'Gemini Helium', group: 'Google' },
+    { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', group: 'Google' },
+    { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', group: 'Google' },
+    { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', group: 'Partner' },
+    { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', group: 'Partner' }
   ],
   opencode: [
-    { id: 'anthropic/claude-sonnet-4-5', label: 'Claude Sonnet 4.5', provider: 'anthropic', group: 'Anthropic' },
-    { id: 'openai/gpt-5', label: 'GPT-5', provider: 'openai', group: 'OpenAI' },
-    { id: 'google/gemini-2.5-pro', label: 'Gemini 2.5 Pro', provider: 'google', group: 'Google' }
+    { id: 'anthropic/claude-opus-5-6', label: 'Claude Opus 5.6', provider: 'anthropic', group: 'Anthropic' },
+    { id: 'anthropic/claude-sonnet-5-6', label: 'Claude Sonnet 5.6', provider: 'anthropic', group: 'Anthropic' },
+    { id: 'openai/gpt-6.3-astra', label: 'GPT-6.3 Astra', provider: 'openai', group: 'OpenAI' },
+    { id: 'openai/gpt-6.2-sol', label: 'GPT-6.2 Sol', provider: 'openai', group: 'OpenAI' },
+    { id: 'google/gemini-4-neon', label: 'Gemini 4 Neon', provider: 'google', group: 'Google' }
   ],
   cursor: [
     { id: 'auto', label: 'Auto', group: 'Cursor' },
-    { id: 'claude-4.5-sonnet', label: 'Claude 4.5 Sonnet', group: 'Anthropic' },
-    { id: 'claude-4.5-opus', label: 'Claude 4.5 Opus', group: 'Anthropic' },
-    { id: 'gpt-5', label: 'GPT-5', group: 'OpenAI' },
-    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', group: 'Google' }
+    { id: 'claude-opus-5-6', label: 'Claude Opus 5.6', group: 'Anthropic' },
+    { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6', group: 'Anthropic' },
+    { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', group: 'OpenAI' },
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', group: 'OpenAI' },
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon', group: 'Google' },
+    { id: 'composer-2.5', label: 'Composer 2.5', group: 'Cursor' }
   ],
   grok: [
-    { id: 'grok-4', label: 'Grok 4', group: 'xAI' },
-    { id: 'grok-code-fast-1', label: 'Grok Code Fast', group: 'xAI' },
-    { id: 'grok-3', label: 'Grok 3', group: 'xAI' }
+    { id: 'grok-4.7', label: 'Grok 4.7', group: 'xAI' },
+    { id: 'grok-4.6', label: 'Grok 4.6', group: 'xAI' },
+    { id: 'grok-4.5', label: 'Grok 4.5', group: 'xAI' },
+    { id: 'composer-2.5', label: 'Composer 2.5', group: 'xAI' }
   ],
   kimi: [
-    { id: 'kimi-k2', label: 'Kimi K2', group: 'Moonshot' },
-    { id: 'kimi-latest', label: 'Kimi Latest', group: 'Moonshot' }
+    { id: 'kimi-for-coding', label: 'Kimi for Coding (latest)', group: 'Moonshot' },
+    { id: 'k3.2-flash', label: 'Kimi K3.2 Flash', group: 'Moonshot' },
+    { id: 'k3.1-pro', label: 'Kimi K3.1 Pro', group: 'Moonshot' },
+    { id: 'k3.1-pro-highspeed', label: 'Kimi K3.1 Pro Highspeed', group: 'Moonshot' },
+    { id: 'kimi-for-coding-highspeed', label: 'Kimi for Coding Highspeed', group: 'Moonshot' }
   ],
   muse: [
-    { id: 'muse-code', label: 'Muse Code', group: 'Meta' },
-    { id: 'llama-4-maverick', label: 'Llama 4 Maverick', group: 'Meta' }
+    { id: 'muse-wonder-1.0', label: 'Muse Wonder', group: 'Meta' },
+    { id: 'muse-spark-1.3', label: 'Muse Spark 1.3', group: 'Meta' },
+    { id: 'muse-spark-1.2', label: 'Muse Spark 1.2', group: 'Meta' },
+    { id: 'muse-ember-1.1', label: 'Muse Ember 1.1', group: 'Meta' }
   ]
 }
 
 const AGENT_DEFAULT_COMMANDS: Record<AgentKind, readonly AgentChatSlashCommand[]> = {
   devterm: [
-    { name: 'session', description: 'Inspect current session info', source: 'agent' },
-    { name: 'thinking', description: 'Show or toggle thinking output', source: 'agent' },
-    { name: 'plan', description: 'Plan changes before editing', source: 'agent' },
-    { name: 'review', description: 'Review recent changes for bugs', source: 'agent' }
+    { name: 'plan', description: 'Plan changes step-by-step before editing', source: 'agent', argsHint: '[task]' },
+    { name: 'review', description: 'Review recent changes for bugs', source: 'agent', argsHint: '[target]' },
+    { name: 'diff', description: 'Summarize uncommitted git changes', source: 'agent' },
+    { name: 'init', description: 'Generate or update AGENTS.md', source: 'agent' },
+    { name: 'name', description: 'Rename the active session', source: 'agent', argsHint: '<title>' }
   ],
   pi: [
-    { name: 'session', description: 'Show current Pi session stats', source: 'agent' },
-    { name: 'plan', description: 'Draft an implementation plan', source: 'agent' },
-    { name: 'review', description: 'Review diffs and recent edits', source: 'agent' },
+    { name: 'plan', description: 'Draft an implementation plan', source: 'agent', argsHint: '[task]' },
+    { name: 'review', description: 'Review diffs and recent edits', source: 'agent', argsHint: '[target]' },
+    { name: 'diff', description: 'Summarize uncommitted git changes', source: 'agent' },
     { name: 'name', description: 'Rename the active session', source: 'agent', argsHint: '<title>' }
   ],
   claude: [
     { name: 'init', description: 'Initialize CLAUDE.md project guide', source: 'agent' },
-    { name: 'review', description: 'Review a pull request or git diff', source: 'agent' },
-    { name: 'plan', description: 'Plan the next change carefully', source: 'agent' },
-    { name: 'security-review', description: 'Audit recent changes for security issues', source: 'agent' },
-    { name: 'cost', description: 'Show token usage and cost summary', source: 'agent' },
-    { name: 'status', description: 'Show Claude session status', source: 'agent' },
-    { name: 'memory', description: 'Inspect or update project memory', source: 'agent' },
-    { name: 'doctor', description: 'Run Claude environment diagnostics', source: 'agent' }
+    { name: 'review', description: 'Review a pull request or git diff', source: 'agent', argsHint: '[target]' },
+    { name: 'plan', description: 'Plan the next change carefully', source: 'agent', argsHint: '[task]' },
+    { name: 'diff', description: 'Summarize uncommitted git diff', source: 'agent' },
+    { name: 'security-review', description: 'Audit recent changes for security issues', source: 'agent', argsHint: '[target]' },
+    { name: 'doctor', description: 'Inspect workspace environment and setup', source: 'agent' }
   ],
   codex: [
     { name: 'init', description: 'Create an AGENTS.md guide in this repo', source: 'agent' },
-    { name: 'review', description: 'Review current changes and find bugs', source: 'agent' },
+    { name: 'review', description: 'Review current changes and find bugs', source: 'agent', argsHint: '[target]' },
     { name: 'diff', description: 'Show git diff summary', source: 'agent' },
-    { name: 'status', description: 'Show Codex session status', source: 'agent' },
-    { name: 'plan', description: 'Create a step-by-step plan', source: 'agent' },
-    { name: 'mention', description: 'Reference files in the workspace', source: 'agent' }
+    { name: 'plan', description: 'Create a step-by-step plan', source: 'agent', argsHint: '[task]' },
+    { name: 'mention', description: 'Reference files in the workspace (@)', source: 'agent' }
   ],
   antigravity: [
-    { name: 'plan', description: 'Switch to step-by-step planning mode', source: 'agent' },
+    { name: 'plan', description: 'Plan changes step-by-step before editing', source: 'agent', argsHint: '[task]' },
     { name: 'goal', description: 'Pursue a goal thoroughly until done', source: 'agent', argsHint: '<task>' },
-    { name: 'review', description: 'Review recent edits and diffs', source: 'agent' },
-    { name: 'status', description: 'Show active workspace status', source: 'agent' },
+    { name: 'review', description: 'Review recent edits and diffs', source: 'agent', argsHint: '[target]' },
     { name: 'diff', description: 'Summarize uncommitted changes', source: 'agent' },
     { name: 'init', description: 'Generate repository instructions', source: 'agent' }
   ],
   opencode: [
     { name: 'init', description: 'Create or update AGENTS.md', source: 'agent' },
-    { name: 'review', description: 'Review uncommitted changes', source: 'agent' },
-    { name: 'plan', description: 'Switch to planning approach', source: 'agent' },
+    { name: 'review', description: 'Review uncommitted changes', source: 'agent', argsHint: '[target]' },
+    { name: 'plan', description: 'Draft a plan before editing files', source: 'agent', argsHint: '[task]' },
     { name: 'diff', description: 'Inspect current git diff', source: 'agent' },
     { name: 'undo', description: 'Undo the last change', source: 'agent' },
     { name: 'redo', description: 'Redo the undone change', source: 'agent' }
   ],
   cursor: [
-    { name: 'plan', description: 'Outline changes before editing', source: 'agent' },
-    { name: 'review', description: 'Review git diff for issues', source: 'agent' },
-    { name: 'compress', description: 'Summarize context to save tokens', source: 'agent' },
-    { name: 'status', description: 'Check session status', source: 'agent' }
+    { name: 'plan', description: 'Outline changes before editing', source: 'agent', argsHint: '[task]' },
+    { name: 'review', description: 'Review git diff for issues', source: 'agent', argsHint: '[target]' },
+    { name: 'diff', description: 'Summarize uncommitted changes', source: 'agent' },
+    { name: 'compress', description: 'Summarize context to save tokens', source: 'agent' }
   ],
   grok: [
-    { name: 'plan', description: 'Plan changes before modifying code', source: 'agent' },
-    { name: 'review', description: 'Review diffs and edge cases', source: 'agent' },
-    { name: 'status', description: 'Check Grok session status', source: 'agent' },
-    { name: 'diff', description: 'Summarize uncommitted changes', source: 'agent' }
+    { name: 'plan', description: 'Plan changes before modifying code', source: 'agent', argsHint: '[task]' },
+    { name: 'review', description: 'Review diffs and edge cases', source: 'agent', argsHint: '[target]' },
+    { name: 'diff', description: 'Summarize uncommitted changes', source: 'agent' },
+    { name: 'init', description: 'Create or update AGENTS.md', source: 'agent' }
   ],
   kimi: [
     { name: 'init', description: 'Analyze codebase and create guide', source: 'agent' },
-    { name: 'review', description: 'Review current changes', source: 'agent' },
-    { name: 'plan', description: 'Draft an implementation plan', source: 'agent' },
-    { name: 'status', description: 'Check Kimi session status', source: 'agent' }
+    { name: 'review', description: 'Review current changes', source: 'agent', argsHint: '[target]' },
+    { name: 'plan', description: 'Draft an implementation plan', source: 'agent', argsHint: '[task]' },
+    { name: 'diff', description: 'Summarize uncommitted changes', source: 'agent' }
   ],
   muse: [
-    { name: 'plan', description: 'Plan before editing files', source: 'agent' },
-    { name: 'review', description: 'Review recent changes for bugs', source: 'agent' },
+    { name: 'plan', description: 'Plan before editing files', source: 'agent', argsHint: '[task]' },
+    { name: 'review', description: 'Review recent changes for bugs', source: 'agent', argsHint: '[target]' },
     { name: 'diff', description: 'Summarize uncommitted changes', source: 'agent' },
-    { name: 'status', description: 'Show Muse session status', source: 'agent' }
+    { name: 'init', description: 'Create or update AGENTS.md', source: 'agent' }
   ]
+}
+
+/**
+ * Translate curated workflow slash commands into concrete, self-contained
+ * prompts when the active backend does not natively advertise that slash
+ * command (e.g. headless `claude -p`, `codex exec`, `muse exec`, or ACP
+ * servers without that command). Keeps the user bubble showing `/<cmd>`.
+ */
+export function expandWorkflowSlashCommand(
+  name: string,
+  args: string,
+  kind: AgentKind
+): string | null {
+  const cmd = name.trim().toLowerCase()
+  const extra = args.trim()
+  switch (cmd) {
+    case 'plan':
+      return extra
+        ? `Create a clear, step-by-step implementation plan before editing any files for the following task. Wait for confirmation before making edits:\n\n${extra}`
+        : 'Inspect the current workspace and recent changes, then propose a clear, step-by-step implementation plan before editing any files.'
+    case 'review':
+      return extra
+        ? `Review ${extra} thoroughly for bugs, edge cases, regressions, and maintainability issues. Provide concrete file/line references and suggested fixes.`
+        : 'Check git status and git diff in this workspace and review all uncommitted changes for bugs, edge cases, regressions, and security issues.'
+    case 'diff':
+      return extra
+        ? `Inspect the git diff for ${extra} and summarize every change clearly by file.`
+        : 'Run git status and git diff in this workspace and summarize all uncommitted changes clearly by file.'
+    case 'init': {
+      const guide = kind === 'claude' ? 'CLAUDE.md' : 'AGENTS.md'
+      return extra
+        ? `Inspect this repository and create or update ${guide} with concise architecture, build, test, and coding guidance. Additional focus: ${extra}`
+        : `Inspect this repository's structure, scripts, architecture, and conventions, then create or update ${guide} with concise guidance for coding agents.`
+    }
+    case 'security-review':
+      return extra
+        ? `Perform a focused security audit on ${extra}: check for injection, auth/authorization flaws, path traversal, SSRF, secret exposure, and unsafe shell/process handling.`
+        : 'Audit recent changes and git diff in this workspace for security vulnerabilities (injection, auth/permission bypasses, path traversal, secret exposure, unsafe process execution).'
+    case 'goal':
+      return extra
+        ? `Pursue this goal thoroughly end-to-end, verifying every step with builds/tests until fully complete:\n\n${extra}`
+        : 'Ask what goal to pursue thoroughly end-to-end.'
+    case 'compact':
+    case 'compress':
+      return extra
+        ? `Summarize our conversation so far into a compact handoff covering key decisions, modified files, and remaining tasks, focusing on: ${extra}`
+        : 'Summarize our conversation so far into a compact handoff covering key decisions, modified files, open issues, and remaining next steps.'
+    case 'doctor':
+      return 'Check the current workspace environment, git status, toolchain versions, and project configuration, and report any setup or environment issues.'
+    case 'undo':
+      return 'Show what was changed most recently in git diff and revert the last edit safely if appropriate (confirm before discarding unrelated work).'
+    case 'redo':
+      return 'Re-apply the previously undone change cleanly.'
+    default:
+      return null
+  }
 }
 
 export function getDefaultModels(kind: AgentKind): AgentChatModelOption[] {

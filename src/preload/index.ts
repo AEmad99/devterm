@@ -121,8 +121,12 @@ const api: DevTermApi = {
     rename: (from: string, to: string): Promise<void> => ipcRenderer.invoke(IPC.fsRename, from, to),
     delete: (path: string): Promise<void> => ipcRenderer.invoke(IPC.fsDelete, path),
     readFile: (path: string): Promise<FileContent> => ipcRenderer.invoke(IPC.fsReadFile, path),
-    writeFile: (path: string, content: string): Promise<{ mtimeMs: number; size: number }> =>
-      ipcRenderer.invoke(IPC.fsWriteFile, path, content),
+    writeFile: (
+      path: string,
+      content: string,
+      expectedMtimeMs?: number
+    ): Promise<{ mtimeMs: number; size: number }> =>
+      ipcRenderer.invoke(IPC.fsWriteFile, path, content, expectedMtimeMs),
     watch: (path: string): Promise<string> => ipcRenderer.invoke(IPC.fsWatch, path),
     unwatch: (watchId: string) => ipcRenderer.send(IPC.fsUnwatch, watchId),
     onWatchEvent: (watchId, cb) => subscribe<DirListing>(`${IPC.fsWatchEvent}:${watchId}`, cb)
@@ -144,9 +148,10 @@ const api: DevTermApi = {
     writeFile: (
       sid: string,
       path: string,
-      content: string
+      content: string,
+      expectedMtimeMs?: number
     ): Promise<{ mtimeMs: number; size: number }> =>
-      ipcRenderer.invoke(IPC.sftpWriteFile, sid, path, content),
+      ipcRenderer.invoke(IPC.sftpWriteFile, sid, path, content, expectedMtimeMs),
     watch: (sid: string, path: string): Promise<string> =>
       ipcRenderer.invoke(IPC.sftpWatch, sid, path),
     unwatch: (watchId: string) => ipcRenderer.send(IPC.sftpUnwatch, watchId),

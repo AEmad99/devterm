@@ -1,27 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import ConnectionForm from './components/connections/ConnectionForm'
-import FileExplorer from './components/files/FileExplorer'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import ConfirmActionModal from './components/modals/ConfirmActionModal'
 import ConfirmDialog from './components/common/ConfirmDialog'
-import AgentsOverviewModal from './components/agent/AgentsOverviewModal'
-import AgentHistoryPanel from './components/agent/AgentHistoryPanel'
 import { onOpenAgentHistory } from './lib/agent-history-ui'
 import { IconClose } from './components/common/Icons'
 import Splitter from './components/common/Splitter'
-import NewTerminalModal from './components/terminal/NewTerminalModal'
-import CreateGridModal from './components/terminal/CreateGridModal'
-import ConnectionsManager from './components/connections/ConnectionsManager'
-import WorkspacesManager from './components/workspaces/WorkspacesManager'
-import SnippetsManager from './components/snippets/SnippetsManager'
-import CommandPalette from './components/modals/CommandPalette'
-import ShortcutsModal from './components/modals/ShortcutsModal'
-import { GlobalSearchModal } from './components/modals/GlobalSearchModal'
-import SaveWorkspaceModal from './components/workspaces/SaveWorkspaceModal'
-import SettingsModal from './components/modals/SettingsModal'
 import SideRail from './components/chrome/SideRail'
 import TerminalsView from './components/chrome/TerminalsView'
 import StatusBar from './components/chrome/StatusBar'
-import TransfersPanel from './components/transfers/TransfersPanel'
 import { useTransfersSync } from './lib/useTransfersSync'
 import { useSessions } from './store/sessions'
 import { useEditors } from './store/editors'
@@ -64,14 +49,33 @@ import ModalShell from './components/common/ModalShell'
 import Button from './components/common/Button'
 import ModalFooter from './components/common/ModalFooter'
 import { toast } from './store/toasts'
-import GitPanel from './components/git/GitPanel'
 import { initBrowserControl } from './lib/browser-control'
 import CertificatePrompt from './components/browser/CertificatePrompt'
 import { initAgentHandoff } from './lib/agent-handoff'
 import { initPreviewControl } from './lib/preview'
-import PreviewOpenModal, { type PreviewOpenKind } from './components/modals/PreviewOpenModal'
+import type { PreviewOpenKind } from './components/modals/PreviewOpenModal'
 import type { HostContext } from '@shared/types'
 import type { LibraryId } from './components/chrome/types'
+
+const ConnectionForm = lazy(() => import('./components/connections/ConnectionForm'))
+const FileExplorer = lazy(() => import('./components/files/FileExplorer'))
+const AgentsOverviewModal = lazy(() => import('./components/agent/AgentsOverviewModal'))
+const AgentHistoryPanel = lazy(() => import('./components/agent/AgentHistoryPanel'))
+const NewTerminalModal = lazy(() => import('./components/terminal/NewTerminalModal'))
+const CreateGridModal = lazy(() => import('./components/terminal/CreateGridModal'))
+const ConnectionsManager = lazy(() => import('./components/connections/ConnectionsManager'))
+const WorkspacesManager = lazy(() => import('./components/workspaces/WorkspacesManager'))
+const SnippetsManager = lazy(() => import('./components/snippets/SnippetsManager'))
+const CommandPalette = lazy(() => import('./components/modals/CommandPalette'))
+const ShortcutsModal = lazy(() => import('./components/modals/ShortcutsModal'))
+const GlobalSearchModal = lazy(() =>
+  import('./components/modals/GlobalSearchModal').then((m) => ({ default: m.GlobalSearchModal }))
+)
+const SaveWorkspaceModal = lazy(() => import('./components/workspaces/SaveWorkspaceModal'))
+const SettingsModal = lazy(() => import('./components/modals/SettingsModal'))
+const TransfersPanel = lazy(() => import('./components/transfers/TransfersPanel'))
+const GitPanel = lazy(() => import('./components/git/GitPanel'))
+const PreviewOpenModal = lazy(() => import('./components/modals/PreviewOpenModal'))
 
 /** Survives an error-boundary remount so recovery does not launch every session again. */
 let appStartupStarted = false
@@ -952,18 +956,22 @@ export default function App() {
         {library && !zenMode && (
           <>
             <aside className="library-panel" style={{ width: libraryWidth }}>
-              {library === 'files' && <FileExplorer />}
-              {library === 'connections' && (
-                <ConnectionsManager onConnect={() => setLibrary(null)} />
-              )}
-              {library === 'workspaces' && <WorkspacesManager onLaunch={() => setLibrary(null)} />}
-              {library === 'snippets' && <SnippetsManager onRun={() => setLibrary(null)} />}
-              {library === 'agents' && (
-                <AgentHistoryPanel
-                  selectedId={selectedHistoryId}
-                  onSelectId={setSelectedHistoryId}
-                />
-              )}
+              <Suspense fallback={null}>
+                {library === 'files' && <FileExplorer />}
+                {library === 'connections' && (
+                  <ConnectionsManager onConnect={() => setLibrary(null)} />
+                )}
+                {library === 'workspaces' && (
+                  <WorkspacesManager onLaunch={() => setLibrary(null)} />
+                )}
+                {library === 'snippets' && <SnippetsManager onRun={() => setLibrary(null)} />}
+                {library === 'agents' && (
+                  <AgentHistoryPanel
+                    selectedId={selectedHistoryId}
+                    onSelectId={setSelectedHistoryId}
+                  />
+                )}
+              </Suspense>
             </aside>
             <Splitter
               direction="horizontal"
@@ -1032,7 +1040,11 @@ export default function App() {
                 : undefined
             }
           />
-          {!zenMode && <TransfersPanel />}
+          {!zenMode && (
+            <Suspense fallback={null}>
+              <TransfersPanel />
+            </Suspense>
+          )}
         </div>
 
         {gitPanelOpen && !zenMode && (
@@ -1042,81 +1054,114 @@ export default function App() {
               onDelta={(d) => setGitWidth((w) => clamp(w + d, 220, 480))}
             />
             <aside className="git-sidebar" style={{ width: gitWidth }}>
-              <GitPanel />
+              <Suspense fallback={null}>
+                <GitPanel />
+              </Suspense>
             </aside>
           </>
         )}
       </div>
 
-      {showPicker && (
-        <NewTerminalModal
-          onLocal={() => {
-            addLocal()
-            setShowPicker(false)
-          }}
-          onRemote={() => {
-            setShowPicker(false)
-            setShowConnect(true)
-          }}
-          onBrowser={() => {
-            addBrowser()
-            setShowPicker(false)
-          }}
-          onGrid={() => {
-            setShowPicker(false)
-            setShowGrid(true)
-          }}
-          onClose={() => setShowPicker(false)}
-        />
-      )}
-      <CreateGridModal
-        open={showGrid}
-        onClose={() => setShowGrid(false)}
-        onCreated={(result) => {
-          if (result.errors.length) {
-            setRestoreNotice(
-              `Grid opened ${result.created}/${result.requested}: ${result.errors[0]}`
-            )
-          }
-        }}
-        onSettled={(result) => {
-          if (result.errors.length) {
-            setRestoreNotice(
-              `Grid opened ${result.created}/${result.requested} cells — ${result.errors[0]}`
-            )
-          }
-        }}
-      />
-      {showSaveWs && (
-        <SaveWorkspaceModal
-          capturable={capturable}
-          onSave={saveWorkspace}
-          onClose={() => setShowSaveWs(false)}
-        />
-      )}
-      {showConnect && <ConnectionForm onClose={() => setShowConnect(false)} />}
-      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
-      {showPalette && (
-        <CommandPalette
-          onRun={() => setLibrary(null)}
-          onClose={() => setShowPalette(false)}
-          onCreateGrid={() => setShowGrid(true)}
-          onNewRemote={() => setShowConnect(true)}
-          onSettings={() => setShowSettings(true)}
-          onShortcuts={() => setShowShortcuts(true)}
-          onGlobalSearch={() => setGlobalSearchOpen(true)}
-          onAgents={() => setShowAgents(true)}
-          onPreview={(kind) => setPreviewOpen(kind)}
-        />
-      )}
-      <PreviewOpenModal
-        open={!!previewOpen}
-        kind={previewOpen ?? 'localhost'}
-        onClose={() => setPreviewOpen(null)}
-        onFocusTerminals={() => setLibrary(null)}
-      />
-      {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} />}
-      <AgentsOverviewModal open={showAgents} onClose={() => setShowAgents(false)} />
+      <Suspense fallback={null}>
+        {showPicker && (
+          <NewTerminalModal
+            onLocal={() => {
+              addLocal()
+              setShowPicker(false)
+            }}
+            onRemote={() => {
+              setShowPicker(false)
+              setShowConnect(true)
+            }}
+            onBrowser={() => {
+              addBrowser()
+              setShowPicker(false)
+            }}
+            onGrid={() => {
+              setShowPicker(false)
+              setShowGrid(true)
+            }}
+            onClose={() => setShowPicker(false)}
+          />
+        )}
+        {showGrid && (
+          <CreateGridModal
+            open={showGrid}
+            onClose={() => setShowGrid(false)}
+            onCreated={(result) => {
+              if (result.errors.length) {
+                setRestoreNotice(
+                  `Grid opened ${result.created}/${result.requested}: ${result.errors[0]}`
+                )
+              }
+            }}
+            onSettled={(result) => {
+              if (result.errors.length) {
+                setRestoreNotice(
+                  `Grid opened ${result.created}/${result.requested} cells — ${result.errors[0]}`
+                )
+              }
+            }}
+          />
+        )}
+        {showSaveWs && (
+          <SaveWorkspaceModal
+            capturable={capturable}
+            onSave={saveWorkspace}
+            onClose={() => setShowSaveWs(false)}
+          />
+        )}
+        {showConnect && <ConnectionForm onClose={() => setShowConnect(false)} />}
+        {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+        {showPalette && (
+          <CommandPalette
+            onRun={() => setLibrary(null)}
+            onClose={() => setShowPalette(false)}
+            onCreateGrid={() => setShowGrid(true)}
+            onNewRemote={() => setShowConnect(true)}
+            onSettings={() => setShowSettings(true)}
+            onShortcuts={() => setShowShortcuts(true)}
+            onGlobalSearch={() => setGlobalSearchOpen(true)}
+            onAgents={() => setShowAgents(true)}
+            onPreview={(kind) => setPreviewOpen(kind)}
+          />
+        )}
+        {previewOpen && (
+          <PreviewOpenModal
+            open={!!previewOpen}
+            kind={previewOpen}
+            onClose={() => setPreviewOpen(null)}
+            onFocusTerminals={() => setLibrary(null)}
+          />
+        )}
+        {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} />}
+        {showAgents && <AgentsOverviewModal open={showAgents} onClose={() => setShowAgents(false)} />}
+        {globalSearchOpen && (
+          <GlobalSearchModal
+            isOpen={globalSearchOpen}
+            onClose={() => setGlobalSearchOpen(false)}
+            onJump={(sid, line, total) => {
+              // Bring the owning group/leaf forward so a hidden pane is visible
+              // before focusing, then scroll to the matched line.
+              const s = useSessions.getState().sessions.find((x) => x.id === sid)
+              if (s) {
+                const gid = s.groupId || DEFAULT_GROUP
+                useLayout.getState().setActiveGroup(gid)
+                const g = useLayout.getState().groups.find((x) => x.id === gid)
+                if (g?.root) {
+                  const leaf = allLeaves(g.root).find((l) => l.tabs.includes(sid))
+                  if (leaf) useLayout.getState().setActiveTab(leaf.id, sid)
+                }
+              }
+              setSessionActive(sid)
+              setLibrary(null)
+              focusTerminal(sid)
+              revealTerminalLine(sid, line, total)
+              setGlobalSearchOpen(false)
+            }}
+          />
+        )}
+      </Suspense>
       <ModalShell
         open={!!infoNotice}
         onClose={() => setInfoNotice(null)}
@@ -1145,29 +1190,6 @@ export default function App() {
       />
       <ConfirmActionModal />
       <CertificatePrompt />
-      <GlobalSearchModal
-        isOpen={globalSearchOpen}
-        onClose={() => setGlobalSearchOpen(false)}
-        onJump={(sid, line, total) => {
-          // Bring the owning group/leaf forward so a hidden pane is visible
-          // before focusing, then scroll to the matched line.
-          const s = useSessions.getState().sessions.find((x) => x.id === sid)
-          if (s) {
-            const gid = s.groupId || DEFAULT_GROUP
-            useLayout.getState().setActiveGroup(gid)
-            const g = useLayout.getState().groups.find((x) => x.id === gid)
-            if (g?.root) {
-              const leaf = allLeaves(g.root).find((l) => l.tabs.includes(sid))
-              if (leaf) useLayout.getState().setActiveTab(leaf.id, sid)
-            }
-          }
-          setSessionActive(sid)
-          setLibrary(null)
-          focusTerminal(sid)
-          revealTerminalLine(sid, line, total)
-          setGlobalSearchOpen(false)
-        }}
-      />
       {zenMode && (
         <button
           className="zen-exit"

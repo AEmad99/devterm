@@ -215,26 +215,47 @@ async function defaultLookupRegPathDirs(env: NodeJS.ProcessEnv): Promise<string[
     'HKCU\\Environment',
     'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'
   ]
-  const dirs: string[] = []
-  const seen = new Set<string>()
-  for (const key of keys) {
-    try {
-      const { stdout } = await execFileAsync('reg', ['query', key, '/v', 'Path'], {
+  const outputs = await Promise.all(
+    keys.map((key) =>
+      execFileAsync('reg', ['query', key, '/v', 'Path'], {
         encoding: 'utf8',
         timeout: 5000,
         windowsHide: true
       })
-      for (const dir of parseRegQueryPath(stdout, env)) {
-        const norm = dir.toLowerCase()
-        if (seen.has(norm)) continue
-        seen.add(norm)
-        dirs.push(dir)
-      }
-    } catch {
-      /* registry key missing or unreadable */
+        .then((r) => r.stdout)
+        .catch(() => '')
+    )
+  )
+  const dirs: string[] = []
+  const seen = new Set<string>()
+  for (const stdout of outputs) {
+    if (!stdout) continue
+    for (const dir of parseRegQueryPath(stdout, env)) {
+      const norm = dir.toLowerCase()
+      if (seen.has(norm)) continue
+      seen.add(norm)
+      dirs.push(dir)
     }
   }
   return dirs
+}
+
+/** Fast in-process scan of `env.PATH` (avoids spawning `where` / `sh` on PATH hits). */
+function scanEnvPathDirs(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform
+): string[] {
+  const pathKey =
+    platform === 'win32'
+      ? Object.keys(env).find((k) => k.toUpperCase() === 'PATH')
+      : 'PATH'
+  const raw = pathKey ? env[pathKey] : undefined
+  if (!raw) return []
+  const sep = platform === 'win32' ? ';' : ':'
+  return raw
+    .split(sep)
+    .map((p) => p.trim().replace(/^"+|"+$/g, ''))
+    .filter(Boolean)
 }
 
 async function defaultLookupPosixCommand(name: string): Promise<string | undefined> {
@@ -398,9 +419,18 @@ export async function resolveAgentCli(
   }
 
   if (platform === 'win32') {
+    // 2a. Fast in-process scan of current PATH before spawning `where`.
+    if (!deps?.lookupWhere) {
+      const envDirs = scanEnvPathDirs(env, 'win32')
+      for (const name of opts.names) {
+        const hits = windowsCandidates(envDirs, [name]).filter(accept)
+        const best = pickBestWindowsMatch(hits)
+        if (best) return remember(best)
+      }
+    }
     const lookupWhere = deps?.lookupWhere ?? defaultLookupWhere
-    // 2. Check current process PATH via `where`, respecting command-name priority
-    //    and preferring native `.exe` over `.cmd` / `.bat` shims.
+    // 2b. Check current process PATH via `where`, respecting command-name priority
+    //     and preferring native `.exe` over `.cmd` / `.bat` shims.
     for (const name of opts.names) {
       const hits = (await lookupWhere(name)).filter(accept)
       const best = pickBestWindowsMatch(hits)
@@ -418,8 +448,16 @@ export async function resolveAgentCli(
     return opts.winFallback
   }
 
+  // 2a. Fast in-process scan of current PATH before spawning `sh`.
+  if (!deps?.lookupPosixCommand) {
+    const envDirs = scanEnvPathDirs(env, platform)
+    for (const candidate of posixCandidates(envDirs, opts.names)) {
+      if (accept(candidate)) return remember(candidate)
+    }
+  }
+
   const lookupPosix = deps?.lookupPosixCommand ?? defaultLookupPosixCommand
-  // 2. Check current process PATH via `command -v`.
+  // 2b. Check current process PATH via `command -v`.
   for (const name of opts.names) {
     const hit = await lookupPosix(name)
     if (hit && isAbsoluteOrRelPath(hit) && accept(hit)) return remember(hit)
@@ -466,6 +504,12 @@ export function resolveAgentCliSync(opts: ResolveCliOptions): string {
   }
 
   if (platform === 'win32') {
+    const envDirs = scanEnvPathDirs(env, 'win32')
+    for (const name of opts.names) {
+      const hits = windowsCandidates(envDirs, [name]).filter(accept)
+      const best = pickBestWindowsMatch(hits)
+      if (best) return remember(best)
+    }
     for (const name of opts.names) {
       const hits = defaultLookupWhereSync(name).filter(accept)
       const best = pickBestWindowsMatch(hits)
@@ -476,6 +520,11 @@ export function resolveAgentCliSync(opts: ResolveCliOptions): string {
       if (accept(candidate)) return remember(candidate)
     }
     return opts.winFallback
+  }
+
+  const envDirs = scanEnvPathDirs(env, platform)
+  for (const candidate of posixCandidates(envDirs, opts.names)) {
+    if (accept(candidate)) return remember(candidate)
   }
 
   for (const name of opts.names) {

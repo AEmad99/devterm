@@ -1,19 +1,20 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react'
 import type { AgentKind } from '@shared/types'
 import { jumpLabel, listJumpHops } from '@shared/ssh-jump'
 import { useSessions, type Session } from '../../store/sessions'
 import { useSettings } from '../../store/settings'
 import TerminalView from './TerminalView'
-import SftpBrowser from '../files/SftpBrowser'
-import AgentPane from '../agent/AgentPane'
-import AgentActivityPanel from '../agent/AgentActivityPanel'
 import Splitter from '../common/Splitter'
-import PortForwardPanel from './PortForwardPanel'
 import ModalShell from '../common/ModalShell'
 import { AGENT_BRIDGE_POLICY } from '../../lib/agent-ui'
 import { onPortForwardPanelRequest } from '../../lib/preview'
 import { useBridgeActivity } from '../../lib/bridge-activity'
 import { IconFolder, IconPorts, IconSplit, IconTerminals } from '../common/Icons'
+
+const SftpBrowser = lazy(() => import('../files/SftpBrowser'))
+const AgentPane = lazy(() => import('../agent/AgentPane'))
+const AgentActivityPanel = lazy(() => import('../agent/AgentActivityPanel'))
+const PortForwardPanel = lazy(() => import('./PortForwardPanel'))
 
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
 const MIN_SHELL_WIDTH = 340
@@ -204,7 +205,7 @@ function RemoteSessionView({ session, hibernated }: { session: Session; hibernat
   }, [session.agentKind])
 
   // Keep tab task labels fresh even when the agent pane is hidden/floating.
-  const { entries } = useBridgeActivity(session.id)
+  const { entries } = useBridgeActivity(session.id, agentAlive)
   useEffect(() => {
     if (!agentAlive) return
     const latest = entries[entries.length - 1]
@@ -389,14 +390,16 @@ function RemoteSessionView({ session, hibernated }: { session: Session; hibernat
                     style={agentDocked ? { width: agentWidth } : undefined}
                     aria-hidden={!agentDocked}
                   >
-                    <AgentPane
-                      sessionId={session.id}
-                      kind={agentKind}
-                      mode={AGENT_BRIDGE_POLICY}
-                      active={agentDocked}
-                      closeOnUnmount={false}
-                      mirrorToStore
-                    />
+                    <Suspense fallback={null}>
+                      <AgentPane
+                        sessionId={session.id}
+                        kind={agentKind}
+                        mode={AGENT_BRIDGE_POLICY}
+                        active={agentDocked}
+                        closeOnUnmount={false}
+                        mirrorToStore
+                      />
+                    </Suspense>
                   </div>
                 )}
               </div>
@@ -416,10 +419,12 @@ function RemoteSessionView({ session, hibernated }: { session: Session; hibernat
                     <span>{agentActivityCollapsed ? 'Activity' : 'Hide activity'}</span>
                   </button>
                   {!agentActivityCollapsed && (
-                    <AgentActivityPanel
-                      sessionId={session.id}
-                      hostLabel={session.context?.hostname ?? session.title}
-                    />
+                    <Suspense fallback={null}>
+                      <AgentActivityPanel
+                        sessionId={session.id}
+                        hostLabel={session.context?.hostname ?? session.title}
+                      />
+                    </Suspense>
                   )}
                 </div>
               )}
@@ -436,7 +441,9 @@ function RemoteSessionView({ session, hibernated }: { session: Session; hibernat
             )}
             {filesSideOpen && (
               <div className="remote-side-pane" style={{ width: filesWidth }}>
-                <SftpBrowser sessionId={session.id} hibernated={hibernated} />
+                <Suspense fallback={null}>
+                  <SftpBrowser sessionId={session.id} hibernated={hibernated} />
+                </Suspense>
               </div>
             )}
           </div>
@@ -446,7 +453,9 @@ function RemoteSessionView({ session, hibernated }: { session: Session; hibernat
             className="view-layer"
             style={{ visibility: view === 'files' ? undefined : 'hidden' }}
           >
-            <SftpBrowser sessionId={session.id} hibernated={hibernated} />
+            <Suspense fallback={null}>
+              <SftpBrowser sessionId={session.id} hibernated={hibernated} />
+            </Suspense>
           </div>
         )}
         {portsOpened && (
@@ -454,7 +463,9 @@ function RemoteSessionView({ session, hibernated }: { session: Session; hibernat
             className="view-layer"
             style={{ visibility: view === 'ports' ? undefined : 'hidden' }}
           >
-            <PortForwardPanel sessionId={session.id} />
+            <Suspense fallback={null}>
+              <PortForwardPanel sessionId={session.id} />
+            </Suspense>
           </div>
         )}
       </div>

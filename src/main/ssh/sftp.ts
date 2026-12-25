@@ -81,13 +81,26 @@ export async function readFileRemote(sftp: SFTPWrapper, path: string): Promise<F
 export async function writeFileRemote(
   sftp: SFTPWrapper,
   path: string,
-  content: string
+  content: string,
+  expectedMtimeMs?: number
 ): Promise<{ mtimeMs: number; size: number }> {
   const p = normalizeRemotePath(path)
   // Mirror the local write cap (and the editor's open limit) so a hostile or
   // runaway caller can't push an unbounded buffer through the SFTP channel.
   if (Buffer.byteLength(content, 'utf8') > MAX_EDIT_BYTES)
     throw new Error(`Refusing to write more than ${MAX_EDIT_BYTES / 1024 / 1024} MB`)
+  if (typeof expectedMtimeMs === 'number' && expectedMtimeMs > 0) {
+    let currentMtimeMs: number | null = null
+    try {
+      const cur = await statRemote(sftp, p)
+      currentMtimeMs = (cur.mtime ?? 0) * 1000
+    } catch {
+      currentMtimeMs = null
+    }
+    if (currentMtimeMs !== null && currentMtimeMs !== expectedMtimeMs) {
+      throw new Error('file changed on disk since it was opened — not overwritten')
+    }
+  }
   const buf = encodeText(content)
   await promise<void>((cb) => sftp.writeFile(p, buf, (err) => cb(err, undefined)))
   const st = await statRemote(sftp, p)
@@ -109,15 +122,43 @@ export function renameRemote(sftp: SFTPWrapper, from: string, to: string): Promi
   return promise<void>((cb) => sftp.rename(normalizeRemotePath(from), normalizeRemotePath(to), cb))
 }
 
+const REMOTE_UNLINK_CONCURRENCY = 8
+
 /** Recursively remove a remote file or directory. */
 export async function deleteRemote(sftp: SFTPWrapper, path: string): Promise<void> {
   const p = normalizeRemotePath(path)
   const st = await promise<Stats>((cb) => sftp.lstat(p, cb))
   if (isDirMode(st.mode ?? 0)) {
-    const children = await promise<{ filename: string }[]>((cb) => sftp.readdir(p, cb))
+    const children = await promise<{ filename: string; attrs?: Stats }[]>((cb) =>
+      sftp.readdir(p, cb)
+    )
+    const files: string[] = []
+    const dirs: string[] = []
     for (const c of children) {
       if (c.filename === '.' || c.filename === '..') continue
-      await deleteRemote(sftp, posix.join(p, c.filename))
+      const full = posix.join(p, c.filename)
+      if (c.attrs && isDirMode(c.attrs.mode ?? 0) && !isLinkMode(c.attrs.mode ?? 0)) {
+        dirs.push(full)
+      } else if (c.attrs) {
+        files.push(full)
+      } else {
+        dirs.push(full)
+      }
+    }
+    if (files.length > 0) {
+      let next = 0
+      const workers = Math.min(REMOTE_UNLINK_CONCURRENCY, files.length)
+      await Promise.all(
+        Array.from({ length: workers }, async () => {
+          while (next < files.length) {
+            const target = files[next++]
+            await promise<void>((cb) => sftp.unlink(target, cb))
+          }
+        })
+      )
+    }
+    for (const d of dirs) {
+      await deleteRemote(sftp, d)
     }
     await promise<void>((cb) => sftp.rmdir(p, cb))
   } else {

@@ -142,15 +142,15 @@ body,
    prefers-reduced-motion: no-preference near the end of this file; it is
    transform-only and never touches xterm geometry.
    =========================================================================== */
-.app::before,
-.app::after {
+:root[data-glass='on'] .app::before,
+:root[data-glass='on'] .app::after {
   content: '';
   position: fixed;
   inset: -12vmax; /* overscan so the drifting blooms never reveal an edge */
   z-index: -1;
   pointer-events: none;
 }
-.app::before {
+:root[data-glass='on'] .app::before {
   background:
     radial-gradient(
       58vmax 58vmax at 16% 8%,
@@ -164,7 +164,7 @@ body,
     );
   transform: translate3d(0, 0, 0) scale(1.06);
 }
-.app::after {
+:root[data-glass='on'] .app::after {
   background: radial-gradient(
     46vmax 46vmax at 82% 14%,
     color-mix(in oklab, var(--accent-2) calc(var(--ambient-strength) * 18%), transparent),

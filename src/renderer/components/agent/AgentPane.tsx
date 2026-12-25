@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import type {
@@ -25,7 +25,8 @@ import { openAgentHistory, startFreshAgentSession } from '../../lib/agent-histor
 import { createPromptInputCapture } from '../../lib/prompt-capture'
 import { getTheme, xtermTheme } from '../../lib/themes'
 import { toast } from '../../store/toasts'
-import AgentChatPane from './AgentChatPane'
+
+const AgentChatPane = lazy(() => import('./AgentChatPane'))
 
 const ANSI_STRIP_RE =
   /\x1b\][^\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<=>]*[!-/]*[@-~]|[\x00-\x1f\x7f]/g
@@ -101,15 +102,17 @@ export default function AgentPane(props: AgentPaneProps) {
 
   if (surfaceMode === 'chat') {
     return (
-      <AgentChatPane
-        sessionId={props.sessionId}
-        kind={props.kind}
-        active={props.active}
-        mirrorToStore={props.mirrorToStore}
-        sessionKindOverride={props.sessionKindOverride}
-        onSwitchSurface={handleSwitchSurface}
-        toolbar={props.toolbar}
-      />
+      <Suspense fallback={null}>
+        <AgentChatPane
+          sessionId={props.sessionId}
+          kind={props.kind}
+          active={props.active}
+          mirrorToStore={props.mirrorToStore}
+          sessionKindOverride={props.sessionKindOverride}
+          onSwitchSurface={handleSwitchSurface}
+          toolbar={props.toolbar}
+        />
+      </Suspense>
     )
   }
 
@@ -141,6 +144,7 @@ function AgentTerminalPane({
   const hostRef = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
   const tailRef = useRef<ReturnType<typeof keepTerminalFollowTail> | null>(null)
+  const pushFitRef = useRef<(() => void) | null>(null)
   const activeRef = useRef(active)
   activeRef.current = active
   const themeId = useSettings((s) => s.themeId)
@@ -264,6 +268,7 @@ function AgentTerminalPane({
       tail.afterResize()
       resizeGate.push(term.cols, term.rows)
     }
+    pushFitRef.current = pushFit
     tail.beforeResize()
     fitNow(fit, host)
     tail.afterResize()
@@ -576,8 +581,8 @@ function AgentTerminalPane({
   useEffect(() => {
     if (!active) return
     const t = window.setTimeout(() => {
+      pushFitRef.current?.()
       tailRef.current?.afterResize()
-      window.dispatchEvent(new Event('resize'))
     }, 60)
     return () => window.clearTimeout(t)
   }, [active])
