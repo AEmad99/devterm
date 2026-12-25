@@ -3,6 +3,21 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## 1.9.0 — 2026-12-25
+
+### Added
+
+- **Structured Multi-Agent Chat Pane & `@file` Mentions** (`AgentChatPane.tsx`, `src/main/agent/chat/`):
+  - `AgentPane` now opens in a rich, T3 Code-style **Chat** surface by default (`agentPreferences.surfaceMode: 'chat'`) with a one-click **Chat | CLI** toggle back to the raw interactive PTY terminal.
+  - All 10 agents run behind structured stdio protocols: **Pi RPC** (`devterm`, `pi`), **ACP** (`antigravity`, `grok`, `kimi`, `muse`, `opencode`, `cursor`, with automatic `stream-json` fallback), and **Stream-JSON** (`claude`, `codex`).
+  - Live **`@` workspace file & folder autocomplete** (`src/main/agent/workspace-files.ts`, `src/renderer/lib/chat-mentions.ts`) indexes local folders (`git ls-files` / walk) and remote SSH folders (non-interactive `git ls-files` / `find` / PowerShell / SFTP fallback), plus drag-and-drop and a one-click **@** button in the File Explorer toolbar.
+  - On remote SSH sessions, external CLIs default to **SSH Direct** (`remote-native`) over non-PTY `SSHManager.openAuxProcess` for direct remote file access with zero MCP bridge and zero shell history noise; **Local MCP** mode automatically reads `@mentioned` remote files over SFTP.
+  - Streams Markdown replies, collapsible thinking blocks, tool-call cards (arguments + output), and inline ACP/Pi permission approval cards, with mid-thread agent switching.
+
+### Fixed
+
+- **Remote SSH shell history pollution** (`src/main/ssh/manager.ts`, `src/main/ssh/tmux.ts`): prefixed `STTY_DISABLE_ECHO`, `STTY_ENABLE_ECHO`, `buildPosixShellIntegrationSetup`, `buildQuietStartCwd`, and `buildTmuxAttachCommand` with a leading space and added `buildPosixHistoryScrub()` so DevTerm's own shell-integration setup lines no longer pollute `~/.bash_history` or `~/.zsh_history`.
+
 ## 1.8.0 — 2026-12-24
 
 ### Added

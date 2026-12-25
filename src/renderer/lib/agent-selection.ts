@@ -48,10 +48,30 @@ export async function askAgentAboutSelection(opts: {
     toast('No terminal to send this selection from.', 'err')
     return false
   }
+  const prefs = useSettings.getState().agentPreferences
   const kind = session.agentKind ?? useSettings.getState().agentKind
   const uiMode = session.agentUiMode ?? 'docked'
   const payload = composePayload(session.id, selectionOrigin(session), selection)
   try {
+    if ((prefs.surfaceMode ?? 'chat') === 'chat') {
+      useSessions.getState().setAgentUi(session.id, { mode: uiMode, kind })
+      await window.devterm.agentChat.send({
+        sessionId: session.id,
+        kind,
+        sessionKind: session.kind === 'local' ? 'local' : 'remote',
+        executionMode:
+          session.kind === 'local' || kind === 'devterm'
+            ? 'local-bridge'
+            : (session.agentExecutionMode ?? prefs.remoteExecutionMode ?? 'remote-native'),
+        cwd: session.cwd,
+        prompt: payload,
+        preferences: prefs,
+        title: session.title,
+        browserTools: prefs.browserTools !== false
+      })
+      toast('Sent selection to Agent Chat.')
+      return true
+    }
     const result = await ensureAgent({
       sessionId: session.id,
       kind,
@@ -89,9 +109,29 @@ export async function askAgentAboutPreview(opts: {
     comments: opts.comments.map((c) => ({ kind: c.kind, body: c.body, x: c.x, y: c.y })),
     screenshotPath: opts.screenshotPath
   })
+  const prefs = useSettings.getState().agentPreferences
   const kind = session.agentKind ?? useSettings.getState().agentKind
   const uiMode = session.agentUiMode ?? 'docked'
   try {
+    if ((prefs.surfaceMode ?? 'chat') === 'chat') {
+      useSessions.getState().setAgentUi(session.id, { mode: uiMode, kind })
+      await window.devterm.agentChat.send({
+        sessionId: session.id,
+        kind,
+        sessionKind: session.kind === 'local' ? 'local' : 'remote',
+        executionMode:
+          session.kind === 'local' || kind === 'devterm'
+            ? 'local-bridge'
+            : (session.agentExecutionMode ?? prefs.remoteExecutionMode ?? 'remote-native'),
+        cwd: session.cwd,
+        prompt: payload,
+        preferences: prefs,
+        title: session.title,
+        browserTools: prefs.browserTools !== false
+      })
+      toast('Sent preview comments to Agent Chat.')
+      return true
+    }
     const result = await ensureAgent({
       sessionId: session.id,
       kind,

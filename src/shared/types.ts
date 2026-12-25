@@ -392,6 +392,128 @@ export interface AgentTrustedSkill {
  */
 export type AgentExecutionMode = 'local-bridge' | 'remote-native'
 
+/** How the agent pane renders: structured native Chat UI (default) or raw PTY terminal. */
+export type AgentSurfaceMode = 'chat' | 'terminal'
+
+export interface WorkspaceFileEntry {
+  /** Workspace-relative POSIX path (e.g. `src/main/ssh/manager.ts`). */
+  path: string
+  /** File or folder basename. */
+  name: string
+  /** Parent directory path (empty string at workspace root). */
+  dir: string
+  isDir: boolean
+}
+
+export interface WorkspaceFileSearchResult {
+  cwd: string
+  entries: WorkspaceFileEntry[]
+  total: number
+}
+
+export interface AgentChatMention {
+  path: string
+  isDir?: boolean
+  /** When true, file content is read and attached inline in the prompt. */
+  inline?: boolean
+}
+
+export type AgentChatToolStatus = 'running' | 'completed' | 'error'
+
+export type AgentChatPart =
+  | { type: 'text'; text: string }
+  | { type: 'thinking'; text: string; done?: boolean }
+  | {
+      type: 'tool'
+      callId: string
+      name: string
+      summary?: string
+      args?: string
+      output?: string
+      status: AgentChatToolStatus
+    }
+  | { type: 'error'; message: string; recoverable?: boolean }
+
+export interface AgentChatMessage {
+  id: string
+  role: 'user' | 'assistant' | 'system'
+  createdAt: number
+  completedAt?: number
+  kind?: AgentKind
+  model?: string
+  mentions?: AgentChatMention[]
+  parts: AgentChatPart[]
+  status?: 'streaming' | 'done' | 'aborted' | 'error'
+}
+
+export interface AgentChatPermissionOption {
+  optionId: string
+  label: string
+  kind?: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
+}
+
+export interface AgentChatPermissionRequest {
+  requestId: string
+  sessionId: string
+  title: string
+  detail?: string
+  options: AgentChatPermissionOption[]
+}
+
+export type AgentChatProtocol = 'pi-rpc' | 'acp' | 'stream-json'
+
+export interface AgentChatState {
+  sessionId: string
+  kind: AgentKind
+  executionMode: AgentExecutionMode
+  protocol?: AgentChatProtocol
+  cwd?: string
+  running: boolean
+  ready: boolean
+  messages: AgentChatMessage[]
+  pendingPermission?: AgentChatPermissionRequest
+  error?: string
+  nativeSessionId?: string
+  historyId?: string
+}
+
+export interface AgentChatSendOpts {
+  sessionId: string
+  kind: AgentKind
+  sessionKind: 'local' | 'remote'
+  executionMode?: AgentExecutionMode
+  cwd?: string
+  prompt: string
+  mentions?: AgentChatMention[]
+  preferences?: AgentPreferences
+  model?: string
+  effort?: AgentEffort
+  title?: string
+  browserTools?: boolean
+  /** Attach mentioned file contents inline even for native/local workspaces. */
+  inlineMentions?: boolean
+}
+
+export type AgentChatEvent =
+  | { type: 'state'; state: AgentChatState }
+  | { type: 'message'; message: AgentChatMessage }
+  | { type: 'text_delta'; messageId: string; delta: string }
+  | { type: 'thinking_delta'; messageId: string; delta: string }
+  | {
+      type: 'tool_upsert'
+      messageId: string
+      callId: string
+      name: string
+      summary?: string
+      args?: string
+      output?: string
+      status: AgentChatToolStatus
+    }
+  | { type: 'message_done'; messageId: string; status: 'done' | 'aborted' | 'error'; error?: string }
+  | { type: 'permission_request'; request: AgentChatPermissionRequest }
+  | { type: 'permission_resolved'; requestId: string }
+  | { type: 'cleared' }
+
 export interface AgentPreferences {
   /** Optional provider id. Empty lets the runtime choose its configured default. */
   provider: string
@@ -412,6 +534,8 @@ export interface AgentPreferences {
   trustedSkills: AgentTrustedSkill[]
   /** Default execution mode for remote SSH agents (`local-bridge` or `remote-native`). */
   remoteExecutionMode?: AgentExecutionMode
+  /** Preferred agent UI surface: rich Chat pane with `@file` mentions, or raw Terminal TUI. */
+  surfaceMode?: AgentSurfaceMode
 }
 
 /** Reasoning effort requested for a delegated agent launch. */
@@ -966,6 +1090,16 @@ export const IPC = {
   agentHistoryFetchRemote: 'agent-history:fetch-remote',
   agentHistoryChanged: 'agent-history:changed',
 
+  // Structured multi-agent chat pane + workspace @file mention search
+  agentChatSend: 'agent-chat:send',
+  agentChatAbort: 'agent-chat:abort',
+  agentChatState: 'agent-chat:state',
+  agentChatClear: 'agent-chat:clear',
+  agentChatClose: 'agent-chat:close',
+  agentChatPermissionReply: 'agent-chat:permission-reply',
+  agentChatEvent: 'agent-chat:event', // suffixed :<sessionId>
+  agentChatSearchFiles: 'agent-chat:search-files',
+
   // Local-only process telemetry (no analytics or network reporting).
   performanceSnapshot: 'performance:snapshot',
 
@@ -1327,6 +1461,24 @@ export interface DevTermApi {
     scanRemote(sessionId: string): Promise<AgentHistoryRemoteScanResult>
     fetchRemote(historyId: string, sessionId: string): Promise<AgentHistoryDetail | null>
     onChanged(cb: () => void): () => void
+  }
+  /** Structured multi-agent chat backend with workspace `@file` mention search. */
+  agentChat: {
+    send(opts: AgentChatSendOpts): Promise<AgentChatState>
+    abort(sessionId: string): Promise<void>
+    getState(sessionId: string): Promise<AgentChatState | null>
+    clear(sessionId: string): void
+    close(sessionId: string): void
+    replyPermission(sessionId: string, requestId: string, optionId: string | null): void
+    onEvent(sessionId: string, cb: (event: AgentChatEvent) => void): () => void
+    searchFiles(opts: {
+      sessionId: string
+      sessionKind: 'local' | 'remote'
+      cwd?: string
+      query?: string
+      limit?: number
+      forceRefresh?: boolean
+    }): Promise<WorkspaceFileSearchResult>
   }
   performance: {
     snapshot(): Promise<PerformanceSnapshot>

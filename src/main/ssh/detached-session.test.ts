@@ -110,22 +110,31 @@ describe('buildPosixShellIntegrationSetup', () => {
 
   it('changes to the start directory inside the quiet inject', () => {
     const script = buildPosixShellIntegrationSetup({ startCwd: '/root' })
-    assert.ok(script.startsWith("cd -- '/root' 2>/dev/null || true; "))
+    assert.ok(script.startsWith(" cd -- '/root' 2>/dev/null || true; "))
     const evil = buildPosixShellIntegrationSetup({ startCwd: '/tmp/$(reboot)' })
-    assert.ok(evil.startsWith("cd -- '/tmp/$(reboot)' 2>/dev/null || true; "))
+    assert.ok(evil.startsWith(" cd -- '/tmp/$(reboot)' 2>/dev/null || true; "))
     assert.equal(evil.includes('$(reboot)'), true)
     const injected = buildPosixShellIntegrationSetup({ startCwd: '/tmp\nrm -rf /' })
-    assert.equal(injected.startsWith('cd '), false)
+    assert.equal(injected.trimStart().startsWith('cd '), false)
     assert.equal(injected.includes('rm -rf'), false)
+  })
+
+  it('prefixes quiet commands with a space and scrubs bash/zsh history', () => {
+    const script = buildPosixShellIntegrationSetup()
+    assert.ok(script.startsWith(' '))
+    assert.ok(STTY_ENABLE_ECHO.startsWith('\x15 '))
+    assert.match(script, /history -d/)
+    assert.match(script, /HISTORY_IGNORE=/)
   })
 })
 
 describe('buildQuietStartCwd', () => {
   it('cds without installing prompt hooks', () => {
     const script = buildQuietStartCwd('/root')
-    assert.ok(script.startsWith("cd -- '/root' 2>/dev/null || true; "))
+    assert.ok(script.startsWith(" cd -- '/root' 2>/dev/null || true; "))
     assert.equal(script.includes('__dt7'), false)
     assert.equal(script.includes('633;P;DevTermReady'), true)
+    assert.match(script, /history -d/)
     assert.equal(buildQuietStartCwd('/tmp\nid'), '')
   })
 })

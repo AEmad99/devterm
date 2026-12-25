@@ -178,7 +178,16 @@ export function buildTmuxAttachCommand(
   const create = opts.create
     ? `tmux has-session -t ${q} 2>/dev/null || tmux new-session -Ad -s ${q}; `
     : ''
+  const historyScrub =
+    `if [ -n "\${BASH_VERSION-}" ]; then ` +
+    `for _dt_i in 1 2; do _dt_h=$(history 1 2>/dev/null); ` +
+    `case "$_dt_h" in *"stty -echo"*|*"tmux attach-session"*) ` +
+    `_dt_n=\${_dt_h#"\${_dt_h%%[! ]*}"}; _dt_n=\${_dt_n%%[[:space:]]*}; ` +
+    `[ -n "$_dt_n" ] && history -d "$_dt_n" 2>/dev/null;; *) break;; esac; done; ` +
+    `unset _dt_i _dt_h _dt_n; fi; `
   return (
+    ' ' +
+    historyScrub +
     create +
     `tmux set-option -t ${q} allow-passthrough on 2>/dev/null; ` +
     `tmux attach-session -t ${q}; _dt_ec=$?; ` +

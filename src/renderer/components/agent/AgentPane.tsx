@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import type { AgentBridgeStatus, AgentExecutionMode, AgentKind, PolicyMode } from '@shared/types'
+import type {
+  AgentBridgeStatus,
+  AgentExecutionMode,
+  AgentKind,
+  AgentSurfaceMode,
+  PolicyMode
+} from '@shared/types'
 import { useSessions } from '../../store/sessions'
 import { useSettings } from '../../store/settings'
 import { fitNow, fitSoon } from '../../lib/fit'
@@ -19,6 +25,7 @@ import { openAgentHistory, startFreshAgentSession } from '../../lib/agent-histor
 import { createPromptInputCapture } from '../../lib/prompt-capture'
 import { getTheme, xtermTheme } from '../../lib/themes'
 import { toast } from '../../store/toasts'
+import AgentChatPane from './AgentChatPane'
 
 const ANSI_STRIP_RE =
   /\x1b\][^\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<=>]*[!-/]*[@-~]|[\x00-\x1f\x7f]/g
@@ -58,6 +65,57 @@ function formatAgentTabTask(tool: string | undefined, detail: string | undefined
   return `${tool}: ${d}`
 }
 
+export interface AgentPaneProps {
+  sessionId: string
+  kind: AgentKind
+  mode?: PolicyMode
+  /** When false, the pane is display-only (stashed / non-active surface). */
+  active?: boolean
+  /**
+   * When false, unmounting leaves the agent process running (mode switches).
+   * Parent must call agent.close when the operator fully stops the agent.
+   */
+  closeOnUnmount?: boolean
+  /** Mirror bridge/task into the main sessions store (skip in floating window). */
+  mirrorToStore?: boolean
+  /** Floating window: explicit local/remote because that renderer has no store. */
+  sessionKindOverride?: 'local' | 'remote'
+  /** Floating window: external restart signal (header button). */
+  restartSignal?: number
+  /** Extra controls rendered in the status bar (mode buttons). */
+  toolbar?: ReactNode
+}
+
+/**
+ * Unified agent pane: renders the T3 Code-style structured Chat pane (with
+ * `@file` mentions across all 10 agents, local and remote SSH) by default, with
+ * a one-click toggle to the interactive PTY Terminal TUI (`CLI`).
+ */
+export default function AgentPane(props: AgentPaneProps) {
+  const surfaceMode = useSettings((s) => s.agentPreferences.surfaceMode ?? 'chat')
+  const setAgentPreferences = useSettings((s) => s.setAgentPreferences)
+
+  const handleSwitchSurface = (next: AgentSurfaceMode) => {
+    setAgentPreferences({ surfaceMode: next })
+  }
+
+  if (surfaceMode === 'chat') {
+    return (
+      <AgentChatPane
+        sessionId={props.sessionId}
+        kind={props.kind}
+        active={props.active}
+        mirrorToStore={props.mirrorToStore}
+        sessionKindOverride={props.sessionKindOverride}
+        onSwitchSurface={handleSwitchSurface}
+        toolbar={props.toolbar}
+      />
+    )
+  }
+
+  return <AgentTerminalPane {...props} onSwitchSurface={handleSwitchSurface} />
+}
+
 /**
  * Runs the embedded DevTerm Agent or a fallback coding-agent CLI in a node-pty,
  * wired to the in-process MCP bridge for this session. The pane is a plain
@@ -67,36 +125,18 @@ function formatAgentTabTask(tool: string | undefined, detail: string | undefined
  * Unmount does **not** stop the agent when `closeOnUnmount` is false — that
  * lets UI modes (docked / floating / hidden) share one process.
  */
-export default function AgentPane({
+function AgentTerminalPane({
   sessionId,
   kind,
   mode = AGENT_BRIDGE_POLICY,
-  /** When false, the PTY is display-only (stashed / non-active surface). */
   active = true,
-  /**
-   * When false, unmounting leaves the agent process running (mode switches).
-   * Parent must call agent.close when the operator fully stops the agent.
-   */
   closeOnUnmount = false,
-  /** Mirror bridge/task into the main sessions store (skip in floating window). */
   mirrorToStore = true,
-  /** Floating window: explicit local/remote because that renderer has no store. */
   sessionKindOverride,
-  /** Floating window: external restart signal (header button). */
   restartSignal,
-  /** Extra controls rendered in the status bar (mode buttons). */
-  toolbar
-}: {
-  sessionId: string
-  kind: AgentKind
-  mode?: PolicyMode
-  active?: boolean
-  closeOnUnmount?: boolean
-  mirrorToStore?: boolean
-  sessionKindOverride?: 'local' | 'remote'
-  restartSignal?: number
-  toolbar?: ReactNode
-}) {
+  toolbar,
+  onSwitchSurface
+}: AgentPaneProps & { onSwitchSurface: (mode: AgentSurfaceMode) => void }) {
   const label = agentKindLabel(kind).replace(/ Agent$/, '')
   const hostRef = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
@@ -622,28 +662,46 @@ export default function AgentPane({
             Restart
           </button>
         )}
-        {mirrorToStore && (
-          <div className="agent-status-toolbar">
+        <div className="agent-status-toolbar">
+          <div className="agent-chat-mode-seg" role="group" aria-label="Agent surface">
             <button
               type="button"
-              className="agent-restart"
-              title="Open Agent History to inspect transcripts, verify memory, or resume another session"
-              onClick={() => openAgentHistory(historyId)}
+              className="agent-chat-seg-btn"
+              title="Switch to structured Chat pane with @file mentions"
+              onClick={() => onSwitchSurface('chat')}
             >
-              History
+              Chat
             </button>
             <button
               type="button"
-              className="agent-restart"
-              title="Start a brand-new conversation (previous session stays saved in Agent History)"
-              onClick={() => void startFreshAgentSession(sessionId, kind)}
+              className="agent-chat-seg-btn active"
+              title="Interactive CLI terminal TUI"
             >
-              New
+              CLI
             </button>
-            {toolbar}
           </div>
-        )}
-        {!mirrorToStore && toolbar && <div className="agent-status-toolbar">{toolbar}</div>}
+          {mirrorToStore && (
+            <>
+              <button
+                type="button"
+                className="agent-restart"
+                title="Open Agent History to inspect transcripts, verify memory, or resume another session"
+                onClick={() => openAgentHistory(historyId)}
+              >
+                History
+              </button>
+              <button
+                type="button"
+                className="agent-restart"
+                title="Start a brand-new conversation (previous session stays saved in Agent History)"
+                onClick={() => void startFreshAgentSession(sessionId, kind)}
+              >
+                New
+              </button>
+            </>
+          )}
+          {toolbar}
+        </div>
       </div>
       <div className="terminal-host agent-host" ref={hostRef} />
     </div>

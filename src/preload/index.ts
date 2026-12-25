@@ -21,6 +21,10 @@ import {
   type AgentUiMode,
   type AgentWindowOpenOpts,
   type AgentBridgeStatus,
+  type AgentChatEvent,
+  type AgentChatSendOpts,
+  type AgentChatState,
+  type WorkspaceFileSearchResult,
   type ConfirmRequest,
   type SavedConnection,
   type SessionRestoreSnapshot,
@@ -196,6 +200,22 @@ const api: DevTermApi = {
     fetchRemote: (historyId, sessionId) =>
       ipcRenderer.invoke(IPC.agentHistoryFetchRemote, historyId, sessionId),
     onChanged: (cb) => subscribe(IPC.agentHistoryChanged, () => cb())
+  },
+  agentChat: {
+    send: (opts: AgentChatSendOpts): Promise<AgentChatState> =>
+      ipcRenderer.invoke(IPC.agentChatSend, opts),
+    abort: (sessionId: string): Promise<void> =>
+      ipcRenderer.invoke(IPC.agentChatAbort, sessionId),
+    getState: (sessionId: string): Promise<AgentChatState | null> =>
+      ipcRenderer.invoke(IPC.agentChatState, sessionId),
+    clear: (sessionId: string) => ipcRenderer.send(IPC.agentChatClear, sessionId),
+    close: (sessionId: string) => ipcRenderer.send(IPC.agentChatClose, sessionId),
+    replyPermission: (sessionId: string, requestId: string, optionId: string | null) =>
+      ipcRenderer.send(IPC.agentChatPermissionReply, sessionId, requestId, optionId),
+    onEvent: (sessionId, cb) =>
+      subscribe<AgentChatEvent>(`${IPC.agentChatEvent}:${sessionId}`, cb),
+    searchFiles: (opts): Promise<WorkspaceFileSearchResult> =>
+      ipcRenderer.invoke(IPC.agentChatSearchFiles, opts)
   },
   performance: {
     snapshot: () => ipcRenderer.invoke(IPC.performanceSnapshot)

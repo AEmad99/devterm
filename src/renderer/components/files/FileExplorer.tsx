@@ -9,6 +9,10 @@ import FileMutationDialog, { type FileMutationKind } from './FileMutationDialog'
 import FileFilterSortBar, { useFileSortPrefs } from './FileFilterSortBar'
 import { filterFileEntries, sortFileEntries } from '../../lib/file-sort'
 import { useEscapeKey } from '../../lib/useEscapeKey'
+import { AtSign } from 'lucide-react'
+import { useSettings } from '../../store/settings'
+import { setAgentUiMode } from '../../lib/agent-ui'
+import { pushChatMention } from '../../lib/chat-mentions'
 import {
   IconLocal,
   IconRemote,
@@ -365,6 +369,35 @@ export default function FileExplorer() {
           }}
         >
           <IconDiff size={14} />
+        </button>
+        <button
+          className="icon-btn"
+          title="Mention selected file in Agent Chat (@)"
+          disabled={!sel || !sessionId}
+          onClick={() => {
+            if (!sel || !sessionId) return
+            const root = strip(listing?.path ?? '')
+            let rel = sel.path
+            if (root && sel.path.startsWith(root)) {
+              rel = sel.path.slice(root.length).replace(/^[/\\]+/, '')
+            }
+            const mentionPath = rel.replace(/\\/g, '/') || sel.name
+            const settings = useSettings.getState()
+            if ((settings.agentPreferences.surfaceMode ?? 'chat') !== 'chat') {
+              settings.setAgentPreferences({ surfaceMode: 'chat' })
+            }
+            if (!active?.agentUiMode) {
+              void setAgentUiMode(sessionId, 'docked')
+            }
+            if (!pushChatMention(sessionId, { path: mentionPath, isDir: sel.isDir })) {
+              // If the Chat pane just mounted, retry on the next animation frame.
+              window.setTimeout(() => {
+                pushChatMention(sessionId, { path: mentionPath, isDir: sel.isDir })
+              }, 120)
+            }
+          }}
+        >
+          <AtSign size={14} />
         </button>
         <button
           className="icon-btn"

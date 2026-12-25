@@ -71,6 +71,9 @@ import type { SSHManager } from '../ssh/manager'
 import type { PtyManager } from '../pty/manager'
 import { broadcast } from './broadcast'
 import { loadAppIcon, resolveAppIconPath } from '../app-icon'
+import { AgentChatManager } from '../agent/chat/manager'
+import { clearWorkspaceFileCache, searchSessionWorkspaceFiles } from '../agent/workspace-files'
+import type { AgentChatSendOpts, AgentChatState, WorkspaceFileSearchResult } from '@shared/types'
 
 interface AgentSession {
   bridge?: McpBridge
@@ -763,11 +766,103 @@ export function registerAgentIpc(
     }
   }
 
+  const chatManager = new AgentChatManager({
+    ssh,
+    dataRoot,
+    emitEvent: (sessionId, event) => {
+      broadcast(`${IPC.agentChatEvent}:${sessionId}`, event)
+    },
+    confirmTool: (sessionId, tool, detail) => confirm(sessionId, tool, detail),
+    recordPrompt: (sessionId, prompt) => {
+      const sess = sessions.get(sessionId)
+      if (sess?.historyId) {
+        historyStore.appendEntry(sess.historyId, {
+          role: 'user',
+          kind: 'user_prompt',
+          text: prompt
+        })
+      }
+    },
+    recordAssistant: (sessionId, text) => {
+      const sess = sessions.get(sessionId)
+      if (sess?.historyId) {
+        historyStore.appendEntry(sess.historyId, {
+          role: 'assistant',
+          kind: 'assistant_message',
+          text: text.slice(0, 8000)
+        })
+      }
+    }
+  })
+
+  ipcMain.handle(
+    IPC.agentChatSend,
+    async (_e, opts: AgentChatSendOpts): Promise<AgentChatState> => chatManager.send(opts)
+  )
+
+  ipcMain.handle(IPC.agentChatAbort, async (_e, sessionId: string): Promise<void> => {
+    if (typeof sessionId !== 'string') return
+    await chatManager.abort(sessionId)
+  })
+
+  ipcMain.handle(
+    IPC.agentChatState,
+    (_e, sessionId: string): AgentChatState | null =>
+      typeof sessionId === 'string' ? chatManager.getState(sessionId) : null
+  )
+
+  ipcMain.on(IPC.agentChatClear, (_e, sessionId: string) => {
+    if (typeof sessionId !== 'string') return
+    chatManager.clear(sessionId)
+  })
+
+  ipcMain.on(IPC.agentChatClose, (_e, sessionId: string) => {
+    if (typeof sessionId !== 'string') return
+    chatManager.close(sessionId)
+    clearWorkspaceFileCache(sessionId)
+  })
+
+  ipcMain.on(
+    IPC.agentChatPermissionReply,
+    (_e, sessionId: string, requestId: string, optionId: string | null) => {
+      if (typeof sessionId !== 'string' || typeof requestId !== 'string') return
+      chatManager.respondPermission(sessionId, requestId, optionId)
+    }
+  )
+
+  ipcMain.handle(
+    IPC.agentChatSearchFiles,
+    async (
+      _e,
+      opts: {
+        sessionId: string
+        sessionKind: 'local' | 'remote'
+        cwd?: string
+        query?: string
+        limit?: number
+        forceRefresh?: boolean
+      }
+    ): Promise<WorkspaceFileSearchResult> => {
+      return searchSessionWorkspaceFiles({
+        sessionId: opts.sessionId,
+        sessionKind: opts.sessionKind,
+        cwd: opts.cwd ?? cwds.get(opts.sessionId),
+        query: opts.query,
+        limit: opts.limit,
+        forceRefresh: opts.forceRefresh,
+        ssh: opts.sessionKind === 'remote' ? ssh : undefined
+      })
+    }
+  )
+
   // Live cwd updates from the renderer's OSC 7 tracking. Fire-and-forget: a
   // stray update before the agent is open is harmless (the next open seeds from
   // opts.cwd and the renderer re-pushes), so we just record the latest value.
   ipcMain.on(IPC.agentSetCwd, (_e, sessionId: string, cwd: string) => {
-    if (typeof cwd === 'string' && cwd) cwds.set(sessionId, cwd)
+    if (typeof cwd === 'string' && cwd) {
+      cwds.set(sessionId, cwd)
+      chatManager.setCwd(sessionId, cwd)
+    }
   })
 
   const sendBridgeStatus = (sessionId: string, status: AgentBridgeStatus) =>
@@ -1412,6 +1507,8 @@ export function registerAgentIpc(
   })
 
   ipcMain.on(IPC.agentClose, (_e, sessionId: string) => {
+    chatManager.close(sessionId)
+    clearWorkspaceFileCache(sessionId)
     void closeOne(sessionId)
   })
 
@@ -1476,7 +1573,8 @@ export function registerAgentIpc(
     }
     agentWindows.set(sessionId, win)
 
-    const isLocalSession = sessions.get(sessionId)?.lastOpts?.sessionKind === 'local'
+    const isLocalSession =
+      sessions.get(sessionId)?.lastOpts?.sessionKind === 'local' || !ssh.getContext(sessionId)
     const params = new URLSearchParams({
       sessionId,
       kind: opts.kind,
@@ -1546,6 +1644,7 @@ export function registerAgentIpc(
       }
       delegatedBySource.clear()
       for (const id of [...agentWindows.keys()]) closeAgentWindow(id, false)
+      await chatManager.closeAll()
       for (const id of [...sessions.keys()]) await closeOne(id)
     },
     runningCount: () => {

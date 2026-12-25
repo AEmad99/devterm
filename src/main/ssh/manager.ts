@@ -278,12 +278,33 @@ export function quietPosixCd(cwd: string | undefined): string {
   return `cd -- ${shQuote(clean)} 2>/dev/null || true; `
 }
 
+/**
+ * Remove DevTerm's own injected shell-integration lines from bash history and
+ * ignore them in zsh history without ever touching real operator commands.
+ * Pure POSIX sh syntax so dash/ash never fail to parse the compound command.
+ */
+export function buildPosixHistoryScrub(): string {
+  return (
+    `if [ -n "\${BASH_VERSION-}" ]; then ` +
+    `for _dt_i in 1 2 3; do _dt_h=$(history 1 2>/dev/null); ` +
+    `case "$_dt_h" in *"stty -echo"*|*"stty echo"*|*DevTermReady*) ` +
+    `_dt_n=\${_dt_h#"\${_dt_h%%[! ]*}"}; _dt_n=\${_dt_n%%[[:space:]]*}; ` +
+    `[ -n "$_dt_n" ] && history -d "$_dt_n" 2>/dev/null;; *) break;; esac; done; ` +
+    `unset _dt_i _dt_h _dt_n; ` +
+    `elif [ -n "\${ZSH_VERSION-}" ]; then ` +
+    `HISTORY_IGNORE="\${HISTORY_IGNORE:+\${HISTORY_IGNORE}|}(*stty -echo*|*stty echo*|*DevTermReady*)"; ` +
+    `fi; `
+  )
+}
+
 /** Echo-off `cd` for hosts that do not get the full POSIX hook script. */
 export function buildQuietStartCwd(cwd: string | undefined): string {
   const cd = quietPosixCd(cwd)
   if (!cd) return ''
   return (
+    ' ' +
     cd +
+    buildPosixHistoryScrub() +
     `stty echo 2>/dev/null; printf '\\033[${SHELL_INTEGRATION_RECLAIM_LINES}A\\r\\033[J'; ` +
     shellIntegrationReadyCommand() +
     '\n'
@@ -354,10 +375,15 @@ export function buildPosixShellIntegrationSetup(opts?: { startCwd?: string }): s
 
   const cd = quietPosixCd(opts?.startCwd)
   return (
+    // Leading space keeps this line out of shell history whenever
+    // HISTCONTROL=ignorespace / HIST_IGNORE_SPACE is enabled; the trailing
+    // history scrub removes both `stty -echo` and this setup line even on
+    // shells without ignorespace.
     // Echo is already off for this one-liner (writeQuiet's `stty -echo`).
     // Do not `clear` — that wiped the login banner after the inject flashed.
     // `cd` stays on this same line so a restored directory is not typed
     // at the prompt (`cd "/root"` after connect).
+    ' ' +
     cd +
     `[ -n "\${TMUX-}" ] && tmux set-option allow-passthrough on 2>/dev/null; ` +
     `__dt7() { ` +
@@ -386,6 +412,7 @@ export function buildPosixShellIntegrationSetup(opts?: { startCwd?: string }): s
     // the injection until after `\[`/`\]` are bound, keeping the prompt clean.
     `case "$PS1" in *'\${__dtA}'*) ;; *) PS1='\\[\${__dtA}\\]'"$PS1"'\\[\${__dtB}\\]';; esac; fi; ` +
     `fi; ` +
+    buildPosixHistoryScrub() +
     // Restore echo, then eat leftover rows from the quiet inject. writeQuiet
     // submits `stty -echo` and this payload as two commands; with echo off the
     // text is hidden but the newlines still land (typically three blank rows
@@ -400,8 +427,8 @@ export function buildPosixShellIntegrationSetup(opts?: { startCwd?: string }): s
   )
 }
 
-/** First half of a quiet inject: turn off PTY echo (this line itself may flash). */
-export const STTY_DISABLE_ECHO = '\x15stty -echo 2>/dev/null\n'
+/** First half of a quiet inject: turn off PTY echo (leading space hides from ignorespace shells). */
+export const STTY_DISABLE_ECHO = '\x15 stty -echo 2>/dev/null\n'
 
 /**
  * Failsafe so operator typing is visible if the inject never confirms.
@@ -409,7 +436,7 @@ export const STTY_DISABLE_ECHO = '\x15stty -echo 2>/dev/null\n'
  * erase drops the row if a slow ready-marker loses the race and the line is
  * echoed after all.
  */
-export const STTY_ENABLE_ECHO = '\x15stty echo 2>/dev/null; printf "\\033[1A\\r\\033[2K"\n'
+export const STTY_ENABLE_ECHO = '\x15 stty echo 2>/dev/null; printf "\\033[1A\\r\\033[2K"\n'
 
 /** Wait for `stty -echo` to run before sending the payload on a slow SSH link. */
 const QUIET_WRITE_GAP_MS = 180
@@ -1907,6 +1934,141 @@ export class SSHManager {
               channel.setWindow(rows, cols, 0, 0)
             } catch {
               /* ignore */
+            }
+          },
+          close: closeHandle
+        })
+      })
+    })
+  }
+
+  /**
+   * Open a non-PTY auxiliary SSH `exec` process with separate stdin/stdout/stderr
+   * streams. Used by the structured Agent Chat backend (Pi RPC, ACP, stream-json)
+   * so remote CLIs run natively in the remote directory with clean JSON framing
+   * and zero interactive shell history pollution.
+   */
+  async openAuxProcess(
+    sessionId: string,
+    opts: {
+      command: string
+      onStdout: (data: string) => void
+      onStderr?: (data: string) => void
+      onExit: (code: number) => void
+    }
+  ): Promise<{
+    write: (data: string) => void
+    endInput: () => void
+    close: () => void
+  }> {
+    const s = this.sessions.get(sessionId)
+    if (!s) throw new Error('unknown session')
+    const isWindows = s.context.os === 'windows'
+
+    let client: Client
+    let ownedClient: Client | undefined
+    let ownedJump: Client | undefined
+    let ownedJumps: Client[] | undefined
+
+    if (isWindows) {
+      const est = await establish(establishProfile(s.profile), () => undefined)
+      client = est.client
+      ownedClient = est.client
+      ownedJump = est.jump
+      ownedJumps = est.jumps
+    } else {
+      if (!s.client) throw new Error(RECONNECTING_ERR)
+      client = s.client
+    }
+
+    const teardownOwned = () => {
+      if (ownedClient) {
+        try {
+          ownedClient.end()
+        } catch {
+          /* ignore */
+        }
+        ownedClient = undefined
+      }
+      if (ownedJump || ownedJumps) {
+        endTunnel(ownedJump, ownedJumps)
+        ownedJump = undefined
+        ownedJumps = undefined
+      }
+    }
+
+    return new Promise((resolve, reject) => {
+      client.exec(opts.command, (err, channel) => {
+        if (err || !channel) {
+          teardownOwned()
+          reject(err ?? new Error('Failed to open auxiliary SSH process channel'))
+          return
+        }
+        const outDec = new TextDecoder('utf-8')
+        const errDec = new TextDecoder('utf-8')
+        let exited = false
+        let exitCode = 0
+        const finish = (code?: number) => {
+          if (exited) return
+          exited = true
+          s.auxClosers?.delete(closeHandle)
+          const outTail = outDec.decode()
+          if (outTail) opts.onStdout(outTail)
+          const errTail = errDec.decode()
+          if (errTail && opts.onStderr) opts.onStderr(errTail)
+          teardownOwned()
+          opts.onExit(typeof code === 'number' ? code : exitCode)
+        }
+        const closeHandle = () => {
+          if (exited) return
+          try {
+            channel.signal?.('TERM')
+          } catch {
+            /* not all servers support signal */
+          }
+          try {
+            channel.close()
+          } catch {
+            /* ignore */
+          }
+          finish(0)
+        }
+        if (!s.auxClosers) s.auxClosers = new Set()
+        s.auxClosers.add(closeHandle)
+
+        channel.on('data', (d: Buffer) => {
+          const text = outDec.decode(d, { stream: true })
+          if (text) opts.onStdout(text)
+        })
+        channel.stderr.on('data', (d: Buffer) => {
+          const text = errDec.decode(d, { stream: true })
+          if (text && opts.onStderr) opts.onStderr(text)
+        })
+        channel.on('exit', (code: number | null) => {
+          if (typeof code === 'number') exitCode = code
+        })
+        channel.on('close', (code?: number) => {
+          finish(typeof code === 'number' ? code : exitCode)
+        })
+        channel.on('error', () => {
+          finish(1)
+        })
+
+        resolve({
+          write: (data: string) => {
+            if (exited) return
+            try {
+              channel.write(data)
+            } catch {
+              /* channel already closing */
+            }
+          },
+          endInput: () => {
+            if (exited) return
+            try {
+              channel.end()
+            } catch {
+              /* channel already closing */
             }
           },
           close: closeHandle
