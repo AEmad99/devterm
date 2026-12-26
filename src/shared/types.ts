@@ -477,6 +477,8 @@ export interface AgentChatSlashCommand {
   description: string
   source: 'builtin' | 'agent' | 'skill'
   argsHint?: string
+  /** Where a custom command or skill file was found. */
+  scope?: 'project' | 'personal'
 }
 
 export interface AgentChatCatalog {
@@ -542,7 +544,12 @@ export type AgentChatEvent =
       output?: string
       status: AgentChatToolStatus
     }
-  | { type: 'message_done'; messageId: string; status: 'done' | 'aborted' | 'error'; error?: string }
+  | {
+      type: 'message_done'
+      messageId: string
+      status: 'done' | 'aborted' | 'error'
+      error?: string
+    }
   | { type: 'permission_request'; request: AgentChatPermissionRequest }
   | { type: 'permission_resolved'; requestId: string }
   | { type: 'cleared' }
@@ -1528,6 +1535,8 @@ export interface DevTermApi {
       executionMode?: AgentExecutionMode
       cwd?: string
       forceRefresh?: boolean
+      /** Skip the slow CLI model probe and only resolve slash commands. */
+      commandsOnly?: boolean
     }): Promise<AgentChatCatalog>
     setModel(sessionId: string, model: string, kind?: AgentKind): Promise<AgentChatState | null>
     setEffort(sessionId: string, effort: string, kind?: AgentKind): Promise<AgentChatState | null>

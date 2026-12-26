@@ -5,6 +5,7 @@ import type {
   AgentChatSlashCommand,
   AgentChatToolStatus
 } from '@shared/types'
+import { UNDESCRIBED_COMMAND } from '@shared/chat-catalog'
 import { createLineSplitter, type ChatProcessHandle } from './transport'
 
 export interface PiRpcCallbacks {
@@ -29,7 +30,9 @@ export interface PiRpcCallbacks {
 }
 
 function asObj(v: unknown): Record<string, unknown> | undefined {
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
+  return v && typeof v === 'object' && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : undefined
 }
 
 function asStr(v: unknown): string | undefined {
@@ -39,7 +42,16 @@ function asStr(v: unknown): string | undefined {
 function summarizeToolArgs(name: string, args: unknown): string | undefined {
   const obj = asObj(args)
   if (!obj) return typeof args === 'string' ? args.slice(0, 140) : undefined
-  for (const key of ['command', 'cmd', 'path', 'file_path', 'filePath', 'url', 'pattern', 'query']) {
+  for (const key of [
+    'command',
+    'cmd',
+    'path',
+    'file_path',
+    'filePath',
+    'url',
+    'pattern',
+    'query'
+  ]) {
     const val = obj[key]
     if (typeof val === 'string' && val.trim()) {
       return val.replace(/\s+/g, ' ').trim().slice(0, 140)
@@ -253,7 +265,9 @@ export class PiRpcClient {
         label: asStr(m?.name)?.trim() || modelId,
         provider,
         group: provider,
-        ...(supportsReasoning ? { reasoningLevels: ['off', 'minimal', 'low', 'medium', 'high'] } : {})
+        ...(supportsReasoning
+          ? { reasoningLevels: ['off', 'minimal', 'low', 'medium', 'high'] }
+          : {})
       })
     }
     return out
@@ -278,7 +292,8 @@ export class PiRpcClient {
       const sourceRaw = asStr(c?.source)
       out.push({
         name,
-        description: asStr(c?.description)?.trim() || (sourceRaw === 'skill' ? 'Skill' : 'Agent command'),
+        description:
+          asStr(c?.description)?.trim() || (sourceRaw === 'skill' ? 'Skill' : UNDESCRIBED_COMMAND),
         source: sourceRaw === 'skill' ? 'skill' : 'agent'
       })
     }
@@ -288,7 +303,10 @@ export class PiRpcClient {
   async setModel(provider: string, modelId: string): Promise<boolean> {
     if (!this.alive || !provider.trim() || !modelId.trim()) return false
     try {
-      await this.request({ type: 'set_model', provider: provider.trim(), modelId: modelId.trim() }, 5000)
+      await this.request(
+        { type: 'set_model', provider: provider.trim(), modelId: modelId.trim() },
+        5000
+      )
       return true
     } catch {
       return false

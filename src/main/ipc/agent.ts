@@ -238,10 +238,8 @@ export function registerAgentIpc(
   ipcMain.handle(IPC.agentHistoryRename, (_e, id: string, title: string) =>
     typeof id === 'string' && typeof title === 'string' ? historyStore.rename(id, title) : null
   )
-  ipcMain.handle(
-    IPC.agentHistoryDelete,
-    (_e, id: string, opts?: { deleteNative?: boolean }) =>
-      typeof id === 'string' && id ? historyStore.delete(id, opts) : false
+  ipcMain.handle(IPC.agentHistoryDelete, (_e, id: string, opts?: { deleteNative?: boolean }) =>
+    typeof id === 'string' && id ? historyStore.delete(id, opts) : false
   )
   ipcMain.handle(
     IPC.agentHistoryScanRemote,
@@ -795,9 +793,8 @@ export function registerAgentIpc(
     }
   })
 
-  ipcMain.handle(
-    IPC.agentChatSend,
-    async (_e, opts: AgentChatSendOpts): Promise<AgentChatState> => chatManager.send(opts)
+  ipcMain.handle(IPC.agentChatSend, async (_e, opts: AgentChatSendOpts): Promise<AgentChatState> =>
+    chatManager.send(opts)
   )
 
   ipcMain.handle(IPC.agentChatAbort, async (_e, sessionId: string): Promise<void> => {
@@ -805,10 +802,8 @@ export function registerAgentIpc(
     await chatManager.abort(sessionId)
   })
 
-  ipcMain.handle(
-    IPC.agentChatState,
-    (_e, sessionId: string): AgentChatState | null =>
-      typeof sessionId === 'string' ? chatManager.getState(sessionId) : null
+  ipcMain.handle(IPC.agentChatState, (_e, sessionId: string): AgentChatState | null =>
+    typeof sessionId === 'string' ? chatManager.getState(sessionId) : null
   )
 
   ipcMain.on(IPC.agentChatClear, (_e, sessionId: string) => {
@@ -866,6 +861,7 @@ export function registerAgentIpc(
         executionMode?: AgentExecutionMode
         cwd?: string
         forceRefresh?: boolean
+        commandsOnly?: boolean
       }
     ) =>
       chatManager.getCatalog({
@@ -874,7 +870,8 @@ export function registerAgentIpc(
         sessionKind: opts.sessionKind,
         executionMode: opts.executionMode,
         cwd: opts.cwd ?? cwds.get(opts.sessionId),
-        forceRefresh: opts.forceRefresh
+        forceRefresh: opts.forceRefresh,
+        commandsOnly: opts.commandsOnly
       })
   )
 
@@ -1299,7 +1296,11 @@ export function registerAgentIpc(
                             ? prepareCursorLaunch(remoteBriefing(buildCursorMd), info, extras)
                             : await (async () => {
                                 mkdirSync(piOpts.sessionDir, { recursive: true })
-                                return prepareAgentLaunch(remoteBriefing(buildAgentsMd), info, piOpts)
+                                return prepareAgentLaunch(
+                                  remoteBriefing(buildAgentsMd),
+                                  info,
+                                  piOpts
+                                )
                               })()
         cleanupFn = spec.cleanup
         promptDelivered = spec.promptDelivered

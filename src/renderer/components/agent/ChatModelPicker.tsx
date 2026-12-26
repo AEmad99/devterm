@@ -1,32 +1,55 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, ChevronDown, RefreshCw, Search } from 'lucide-react'
-import type { AgentChatModelOption } from '@shared/types'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Check, RefreshCw, Search } from 'lucide-react'
+import type { AgentChatModelOption, AgentKind } from '@shared/types'
 import { EffortGlyph, resolveEffortBars } from './EffortGlyph'
 import { formatEffortShort } from '../../lib/chat-commands'
+import { AGENT_KIND_MENU, agentKindLabel } from '../../lib/agent-ui'
+import { agentKindIcon } from '../../lib/agent-icons'
+import { useDismiss } from '../../lib/use-dismiss'
+
+const AGENT_KINDS = AGENT_KIND_MENU.flatMap((g) => g.kinds)
 
 interface ChatModelPickerProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  kind: AgentKind
+  onSelectKind: (kind: AgentKind) => void
+  /** The agent cannot change while it is answering. */
+  kindLocked: boolean
   models: readonly AgentChatModelOption[]
   efforts: readonly string[]
-  selectedModel: string | undefined
-  selectedEffort: string | undefined
+  selectedModel: string
+  selectedEffort: string
   onSelectModel: (modelId: string) => void
   onSelectEffort: (effort: string) => void
-  onRefreshModels?: () => void
-  refreshingModels?: boolean
-  disabled?: boolean
+  onRefreshModels: () => void
+  refreshingModels: boolean
+  disabled: boolean
 }
 
-/**
- * T3 Code-style combined Model + Effort picker rendered inside the floating
- * composer's controls bar. Left column lists searchable grouped models (with
- * custom ID entry and live CLI refresh); right column lists reasoning effort
- * tiers with rising whole-pixel `EffortGlyph` bars.
- */
+function KindIcon({ kind, size }: { kind: AgentKind; size: number }) {
+  const src = agentKindIcon(kind)
+  return src ? (
+    <img src={src} alt="" width={size} height={size} />
+  ) : (
+    <span>{agentKindLabel(kind)[0]}</span>
+  )
+}
+
+interface Row {
+  id: string
+  label: string
+  title?: string
+  group?: string
+}
+
+/** Combined agent, model and effort picker, laid out like T3 Code's. */
 export function ChatModelPicker({
   open,
   onOpenChange,
+  kind,
+  onSelectKind,
+  kindLocked,
   models,
   efforts,
   selectedModel,
@@ -34,233 +57,183 @@ export function ChatModelPicker({
   onSelectModel,
   onSelectEffort,
   onRefreshModels,
-  refreshingModels = false,
-  disabled = false
+  refreshingModels,
+  disabled
 }: ChatModelPickerProps) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
+  const [activeIdx, setActiveIdx] = useState(0)
+
+  const close = useCallback(() => onOpenChange(false), [onOpenChange])
+  useDismiss(wrapRef, open, close)
 
   useEffect(() => {
-    if (!open) {
-      setQuery('')
-      return
-    }
-    const timer = window.setTimeout(() => searchRef.current?.focus(), 20)
-    const onPointerDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        onOpenChange(false)
-      }
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        onOpenChange(false)
-      }
-    }
-    window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.clearTimeout(timer)
-      window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [open, onOpenChange])
+    if (open) searchRef.current?.focus()
+    setQuery('')
+  }, [open, kind])
 
-  const activeModelObj = useMemo(
-    () => models.find((m) => m.id === selectedModel),
-    [models, selectedModel]
-  )
-  const modelLabel = activeModelObj?.label || selectedModel || 'Default'
-  const effectiveEfforts = activeModelObj?.reasoningLevels?.length
-    ? activeModelObj.reasoningLevels
-    : efforts
-  const glyph = resolveEffortBars(effectiveEfforts, selectedEffort)
-  const effortLabel = selectedEffort ? formatEffortShort(selectedEffort) : undefined
+  const selected = models.find((m) => m.id === selectedModel)
+  const modelLabel = selected?.label || selectedModel || agentKindLabel(kind)
+  const levels = selected?.reasoningLevels?.length ? selected.reasoningLevels : efforts
+  const glyph = resolveEffortBars(levels, selectedEffort)
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return models
-    return models.filter(
-      (m) =>
-        m.label.toLowerCase().includes(q) ||
-        m.id.toLowerCase().includes(q) ||
-        (m.group ?? '').toLowerCase().includes(q)
-    )
-  }, [models, query])
-
-  const grouped = useMemo(() => {
-    const map = new Map<string, AgentChatModelOption[]>()
-    for (const m of filtered) {
-      const g = m.group || 'Models'
-      const arr = map.get(g)
-      if (arr) arr.push(m)
-      else map.set(g, [m])
+  const q = query.trim()
+  const rows = useMemo<Row[]>(() => {
+    const needle = q.toLowerCase()
+    const list: Row[] = models
+      .filter((m) =>
+        [m.label, m.id, m.group ?? ''].some((text) => text.toLowerCase().includes(needle))
+      )
+      .map((m) => ({ id: m.id, label: m.label, title: m.id, group: m.group || 'Models' }))
+    // Keep groups together even when live and preset lists interleave them.
+    const order = [...new Set(list.map((r) => r.group))]
+    list.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group))
+    if (!needle)
+      return [{ id: '', label: 'Default', title: "Use the agent's own default" }, ...list]
+    if (!models.some((m) => m.id.toLowerCase() === needle)) {
+      list.push({ id: q, label: `Use “${q}”`, title: 'Custom model ID' })
     }
-    return [...map.entries()]
-  }, [filtered])
+    return list
+  }, [models, q])
+  const showGroups = new Set(rows.map((r) => r.group).filter(Boolean)).size > 1
 
-  const trimmedQuery = query.trim()
-  const showCustom =
-    trimmedQuery.length > 0 &&
-    !models.some((m) => m.id.toLowerCase() === trimmedQuery.toLowerCase())
+  useEffect(() => {
+    const current = q ? 0 : rows.findIndex((r) => r.id === selectedModel)
+    setActiveIdx(Math.max(0, current))
+  }, [q, rows, selectedModel, open])
+
+  useEffect(() => {
+    listRef.current?.querySelector('.is-active')?.scrollIntoView({ block: 'nearest' })
+  }, [activeIdx, open])
+
+  const pick = (row: Row | undefined) => {
+    if (!row) return
+    onSelectModel(row.id)
+    close()
+  }
 
   return (
-    <div className="agent-chat-model-wrap" ref={wrapRef}>
+    <div className="agent-chat-picker" ref={wrapRef}>
       <button
         type="button"
-        className={`agent-chat-model-trigger${open ? ' is-open' : ''}`}
+        className={`agent-chat-ctl${open ? ' is-open' : ''}`}
         disabled={disabled}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title="Choose model and reasoning effort (/model, /effort)"
+        title={`${agentKindLabel(kind)} · choose agent, model and effort`}
         onClick={() => onOpenChange(!open)}
       >
-        <span className="agent-chat-model-trigger-label">{modelLabel}</span>
-        {effectiveEfforts.length > 0 && (
-          <span className="agent-chat-model-trigger-effort">
+        <KindIcon kind={kind} size={15} />
+        <span className="agent-chat-ctl-label">{modelLabel}</span>
+        {levels.length > 0 && (
+          <span className="agent-chat-ctl-effort">
             <EffortGlyph count={glyph.count} filled={glyph.filled} height={11} />
-            {effortLabel && <span>{effortLabel}</span>}
+            {selectedEffort && <span>{formatEffortShort(selectedEffort)}</span>}
           </span>
         )}
-        <ChevronDown size={11} className="agent-chat-model-chev" />
       </button>
 
       {open && (
-        <div
-          className="agent-chat-model-pop"
-          role="dialog"
-          aria-label="Model and effort selector"
-        >
-          <div className="agent-chat-model-col">
-            <div className="agent-chat-model-search">
-              <Search size={12} />
+        <div className="agent-chat-picker-pop" role="dialog" aria-label="Agent, model and effort">
+          <div className="agent-chat-picker-rail" role="radiogroup" aria-label="Agent">
+            {AGENT_KINDS.map((k) => (
+              <button
+                key={k}
+                type="button"
+                role="radio"
+                aria-checked={k === kind}
+                aria-label={agentKindLabel(k)}
+                title={
+                  kindLocked && k !== kind
+                    ? 'Stop the current reply to switch agents'
+                    : agentKindLabel(k)
+                }
+                disabled={kindLocked && k !== kind}
+                onClick={() => k !== kind && onSelectKind(k)}
+              >
+                <KindIcon kind={k} size={20} />
+              </button>
+            ))}
+          </div>
+
+          <div className="agent-chat-picker-main">
+            <div className="agent-chat-picker-search">
+              <Search size={14} />
               <input
                 ref={searchRef}
                 type="text"
                 value={query}
-                placeholder="Search or enter model ID…"
+                placeholder="Search models..."
+                aria-label="Search models or enter a model ID"
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && trimmedQuery) {
+                  if (e.key === 'Enter') {
                     e.preventDefault()
-                    const target = filtered[0]?.id ?? trimmedQuery
-                    onSelectModel(target)
-                    onOpenChange(false)
+                    pick(rows[activeIdx])
+                  } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    if (rows.length === 0) return
+                    const step = e.key === 'ArrowDown' ? 1 : -1
+                    setActiveIdx((i) => (i + step + rows.length) % rows.length)
                   }
                 }}
               />
-              {onRefreshModels && (
-                <button
-                  type="button"
-                  className="agent-chat-model-refresh"
-                  title="Refresh latest models from CLI"
-                  aria-label="Refresh latest models from CLI"
-                  disabled={refreshingModels}
-                  onClick={() => onRefreshModels()}
-                >
-                  <RefreshCw size={11} className={refreshingModels ? 'agent-chat-spin' : ''} />
-                </button>
-              )}
-            </div>
-
-            <div className="agent-chat-model-list">
               <button
                 type="button"
-                className={`agent-chat-model-row${!selectedModel ? ' is-selected' : ''}`}
-                onClick={() => {
-                  onSelectModel('')
-                  onOpenChange(false)
-                }}
+                className="agent-chat-icon-btn"
+                title={`Refresh models from ${agentKindLabel(kind)}`}
+                aria-label="Refresh models"
+                disabled={refreshingModels}
+                onClick={onRefreshModels}
               >
-                <span className="agent-chat-model-row-main">
-                  <span>Agent default</span>
-                  <span className="agent-chat-model-row-sub">Use CLI/provider default</span>
-                </span>
-                {!selectedModel && <Check size={12} />}
+                <RefreshCw size={13} className={refreshingModels ? 'agent-chat-spin' : ''} />
               </button>
-
-              {grouped.map(([group, items]) => (
-                <div key={group} className="agent-chat-model-group">
-                  <div className="agent-chat-model-group-label">{group}</div>
-                  {items.map((item) => {
-                    const isSelected = item.id === selectedModel
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        className={`agent-chat-model-row${isSelected ? ' is-selected' : ''}`}
-                        title={item.id}
-                        onClick={() => {
-                          onSelectModel(item.id)
-                          onOpenChange(false)
-                        }}
-                      >
-                        <span className="agent-chat-model-row-main">
-                          <span>{item.label}</span>
-                          {item.label !== item.id && (
-                            <span className="agent-chat-model-row-sub">{item.id}</span>
-                          )}
-                        </span>
-                        {isSelected && <Check size={12} />}
-                      </button>
-                    )
-                  })}
+            </div>
+            <div className="agent-chat-picker-list" ref={listRef}>
+              {rows.map((row, i) => (
+                <div key={row.id || 'default'}>
+                  {showGroups && row.group && row.group !== rows[i - 1]?.group && (
+                    <div className="agent-chat-picker-group">{row.group}</div>
+                  )}
+                  <button
+                    type="button"
+                    className={`agent-chat-picker-row${i === activeIdx ? ' is-active' : ''}`}
+                    aria-pressed={row.id === selectedModel}
+                    title={row.title}
+                    onMouseMove={() => i !== activeIdx && setActiveIdx(i)}
+                    onClick={() => pick(row)}
+                  >
+                    <span>{row.label}</span>
+                    {row.id === selectedModel && <Check size={14} />}
+                  </button>
                 </div>
               ))}
-
-              {showCustom && (
-                <button
-                  type="button"
-                  className="agent-chat-model-row agent-chat-model-custom"
-                  onClick={() => {
-                    onSelectModel(trimmedQuery)
-                    onOpenChange(false)
-                  }}
-                >
-                  <span className="agent-chat-model-row-main">
-                    <span>Use “{trimmedQuery}”</span>
-                    <span className="agent-chat-model-row-sub">Custom model ID</span>
-                  </span>
-                </button>
-              )}
-
-              {filtered.length === 0 && !showCustom && (
-                <div className="agent-chat-model-empty">No models found</div>
-              )}
             </div>
           </div>
 
-          {effectiveEfforts.length > 0 && (
-            <div className="agent-chat-effort-col">
-              <div className="agent-chat-effort-head">Effort</div>
-              <div className="agent-chat-effort-list">
-                <button
-                  type="button"
-                  className={`agent-chat-effort-row${!selectedEffort ? ' is-selected' : ''}`}
-                  onClick={() => onSelectEffort('')}
-                >
-                  <EffortGlyph count={glyph.count} filled={0} height={12} />
-                  <span>Default</span>
-                  {!selectedEffort && <Check size={11} className="agent-chat-effort-check" />}
-                </button>
-                {effectiveEfforts.map((level) => {
-                  const rowGlyph = resolveEffortBars(effectiveEfforts, level)
-                  const active = selectedEffort?.toLowerCase() === level.toLowerCase()
-                  return (
-                    <button
-                      key={level}
-                      type="button"
-                      className={`agent-chat-effort-row${active ? ' is-selected' : ''}`}
-                      onClick={() => onSelectEffort(level)}
-                    >
-                      <EffortGlyph count={rowGlyph.count} filled={rowGlyph.filled} height={12} />
-                      <span>{formatEffortShort(level)}</span>
-                      {active && <Check size={11} className="agent-chat-effort-check" />}
-                    </button>
-                  )
-                })}
-              </div>
+          {levels.length > 0 && (
+            <div className="agent-chat-picker-effort" role="radiogroup" aria-label="Effort">
+              <div className="agent-chat-picker-group">Effort</div>
+              {['', ...levels].map((level) => {
+                const active = selectedEffort.toLowerCase() === level.toLowerCase()
+                const bars = resolveEffortBars(levels, level || undefined)
+                return (
+                  <button
+                    key={level || 'default'}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className="agent-chat-picker-row"
+                    onClick={() => onSelectEffort(level)}
+                  >
+                    <EffortGlyph count={bars.count} filled={level ? bars.filled : 0} height={12} />
+                    <span>{formatEffortShort(level)}</span>
+                    {active && <Check size={14} />}
+                  </button>
+                )
+              })}
             </div>
           )}
         </div>

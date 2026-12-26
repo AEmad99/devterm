@@ -64,7 +64,7 @@ Project skills in `.claude/skills/` (load via the skill tool, they carry the exa
 | Command blocks | `src/renderer/lib/{command-blocks,shell-highlight,autosuggest}.ts` |
 | Selection → agent | `src/renderer/lib/{agent-selection,agent-selection-format}.ts` |
 | Performance presets | `src/renderer/lib/performance-presets.ts`, Settings → System |
-| Styles | `styles.css` imports `styles/{base,chrome,terminal,panels,motion}.css` |
+| Styles | `styles.css` imports `styles/{base,chrome,terminal,agent-chat,panels,motion}.css` |
 | Settings import/export | `src/main/settings/settings-io.ts` |
 
 ## Sessions, layout, and the always-mounted invariant
@@ -92,6 +92,7 @@ Project skills in `.claude/skills/` (load via the skill tool, they carry the exa
 **Product default:** `agentKind: 'devterm'` — the bundled multi-provider agent (`@earendil-works/pi-coding-agent` + packaged `node` binary), not an external CLI. `AgentKind = 'devterm' | 'claude' | 'pi' | 'opencode' | 'kimi' | 'grok' | 'codex' | 'antigravity' | 'muse' | 'cursor'`.
 
 - **Structured Multi-Agent Chat Pane & `@file` Mentions** (`AgentChatPane.tsx`, `src/main/agent/chat/{manager,pi-rpc,acp-client,stream-json,transport}.ts`, `src/main/agent/workspace-files.ts`, `src/renderer/lib/chat-mentions.ts`): `AgentPane` defaults to `agentPreferences.surfaceMode: 'chat'` with a one-click `Chat | CLI` toggle back to the raw PTY terminal. All 10 agents run behind three structured stdio protocols: **Pi RPC** (`devterm`, `pi`), **ACP** (`antigravity`, `grok`, `kimi`, `muse`, `opencode`, `cursor` with automatic `stream-json` fallback), and **Stream-JSON** (`claude`, `codex`). On remote SSH sessions, external CLIs default to `remote-native` over non-PTY `SSHManager.openAuxProcess` (direct remote file access, zero MCP required, zero shell history noise), while `local-bridge` automatically reads `@mentioned` remote files over SFTP. Workspace `@file` autocomplete indexes local folders (`git ls-files` / walk) and remote folders (non-interactive SSH `git ls-files` / `find` / PowerShell / SFTP fallback) and also supports one-click `@` mention from `FileExplorer`.
+- **Chat UI and slash commands:** the pane follows T3 Code's layout (`AgentChatPane.tsx`, `ChatTimeline.tsx`, `ChatComposerMenu.tsx`, `ChatModelPicker.tsx`, `lib/chat-timeline.ts`, `styles/agent-chat.css`). The `/` menu must never wait on a CLI: `src/shared/chat-catalog.ts` supplies default and built-in commands at once, a `commandsOnly` catalog request adds the operator's own command and skill files, and the slow CLI model probe lands last. `src/main/agent/chat/command-discovery.ts` finds those files in project and personal folders, locally or over SSH for `remote-native`. When a CLI can't run a file command itself, `resolveSlashPrompt()` in `manager.ts` sends the file's expanded text. Messages sent during a turn are queued in the pane; Stop holds the queue until the operator sends it.
 
 | Kind | Prep | How it reaches MCP |
 | --- | --- | --- |
@@ -196,7 +197,7 @@ Project skills in `.claude/skills/` (load via the skill tool, they carry the exa
 
 ## Tests
 
-`*.test.ts` files (run via `npm run test`): agent launch modules (`agent-bin`, `launch`, `claude`, `codex`, `opencode`, `kimi`, `grok`, `antigravity`, `muse`, `cursor`), approval-rules, agent context, host-backend, browser control/interact/snapshot/url-guard, MCP policy/tools-agent/tools-register/tools-list, search ansi/index, ssh detached-session/manager lifecycle/OS detection/ssh-config-parse/tmux/windows-host/auth, shell-quote, history-parse, pty-native-pack/win-exe-label, transfer resume/store/queue, plus renderer-side extractCommandPrefix, file sort, markdown-preview, snippets, stt resample, tab-label, tab-status, transfer stats, layout, command-blocks, shell-highlight, performance presets, agent-selection, and SSH session status lifecycle. Large surfaces (layout DnD, live SSH reconnect, SFTP queue, multi-window agent) rely on self-test + manual QA — the biggest coverage gap.
+`*.test.ts` files (run via `npm run test`): agent launch modules (`agent-bin`, `launch`, `claude`, `codex`, `opencode`, `kimi`, `grok`, `antigravity`, `muse`, `cursor`), approval-rules, agent context, host-backend, browser control/interact/snapshot/url-guard, MCP policy/tools-agent/tools-register/tools-list, search ansi/index, ssh detached-session/manager lifecycle/OS detection/ssh-config-parse/tmux/windows-host/auth, shell-quote, history-parse, pty-native-pack/win-exe-label, transfer resume/store/queue, chat command discovery, plus renderer-side chat commands/mentions/timeline, extractCommandPrefix, file sort, markdown-preview, snippets, stt resample, tab-label, tab-status, transfer stats, layout, command-blocks, shell-highlight, performance presets, agent-selection, and SSH session status lifecycle. Large surfaces (layout DnD, live SSH reconnect, SFTP queue, multi-window agent) rely on self-test + manual QA — the biggest coverage gap.
 
 ## Critical rules
 

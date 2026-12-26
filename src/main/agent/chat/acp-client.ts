@@ -5,6 +5,7 @@ import type {
   AgentChatSlashCommand,
   AgentChatToolStatus
 } from '@shared/types'
+import { UNDESCRIBED_COMMAND } from '@shared/chat-catalog'
 import { createLineSplitter, type ChatProcessHandle } from './transport'
 
 export interface AcpCatalogUpdate {
@@ -37,7 +38,9 @@ export interface AcpCallbacks {
 }
 
 function asObj(v: unknown): Record<string, unknown> | undefined {
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
+  return v && typeof v === 'object' && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : undefined
 }
 
 function asStr(v: unknown): string | undefined {
@@ -101,7 +104,10 @@ function mapPermissionKind(kind: unknown): AgentChatPermissionOption['kind'] {
 
 /** Shorten verbose absolute paths (e.g. `/C:/Users/.../mcp/devterm/foo.json`) for timeline labels. */
 function shortenToolPath(raw: string): string {
-  const norm = raw.replace(/\\/g, '/').replace(/^\/([A-Za-z]:\/)/, '$1').trim()
+  const norm = raw
+    .replace(/\\/g, '/')
+    .replace(/^\/([A-Za-z]:\/)/, '$1')
+    .trim()
   if (norm.length <= 44) return norm
   const parts = norm.split('/').filter(Boolean)
   if (parts.length <= 3) return norm
@@ -116,7 +122,16 @@ function summarizeRawInput(rawInput: unknown): string | undefined {
       ? rawInput.replace(/\s+/g, ' ').trim().slice(0, 96)
       : undefined
   }
-  for (const key of ['command', 'cmd', 'path', 'file_path', 'filePath', 'url', 'query', 'pattern']) {
+  for (const key of [
+    'command',
+    'cmd',
+    'path',
+    'file_path',
+    'filePath',
+    'url',
+    'query',
+    'pattern'
+  ]) {
     const val = obj[key]
     if (typeof val === 'string' && val.trim()) {
       const clean = val.replace(/\s+/g, ' ').trim()
@@ -223,7 +238,7 @@ function parseAcpCommands(raw: unknown): AgentChatSlashCommand[] | undefined {
     const input = asObj(obj?.input)
     out.push({
       name,
-      description: asStr(obj?.description)?.trim() || 'Agent command',
+      description: asStr(obj?.description)?.trim() || UNDESCRIBED_COMMAND,
       source: 'agent',
       argsHint: asStr(input?.hint)?.trim() || undefined
     })
@@ -294,7 +309,11 @@ function parseAcpConfigOptions(configOptions: unknown): {
       }
     }
 
-    if (category === 'thought_level' || /effort|reason|think/i.test(id) || /effort|reasoning|thinking/i.test(label)) {
+    if (
+      category === 'thought_level' ||
+      /effort|reason|think/i.test(id) ||
+      /effort|reasoning|thinking/i.test(label)
+    ) {
       effortConfigId = id
       effort = currentValue
       if (flatChoices.length > 0) availableEfforts = flatChoices.map((c) => c.value)
@@ -393,9 +412,7 @@ export class AcpClient {
     )
 
     const authMethodIds: string[] = Array.isArray(initRes?.authMethods)
-      ? initRes.authMethods
-          .map((m) => asStr(asObj(m)?.id)?.trim() || '')
-          .filter(Boolean)
+      ? initRes.authMethods.map((m) => asStr(asObj(m)?.id)?.trim() || '').filter(Boolean)
       : []
 
     // Some ACP servers (notably `cursor-agent acp` with `cursor_login`) require
@@ -558,9 +575,7 @@ export class AcpClient {
       jsonrpc: '2.0',
       id: rpcId,
       result: {
-        outcome: optionId
-          ? { outcome: 'selected', optionId }
-          : { outcome: 'cancelled' }
+        outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
       }
     })
   }
@@ -578,7 +593,11 @@ export class AcpClient {
     this.proc.write(`${JSON.stringify(payload)}\n`)
   }
 
-  private request(method: string, params: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
+  private request(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number
+  ): Promise<unknown> {
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -652,10 +671,7 @@ export class AcpClient {
       const rpcId = msg.id as number | string
       const params = asObj(msg.params) ?? {}
       const toolCall = asObj(params.toolCall)
-      const title =
-        asStr(toolCall?.title) ||
-        asStr(params.title) ||
-        'Agent permission request'
+      const title = asStr(toolCall?.title) || asStr(params.title) || 'Agent permission request'
       const rawInput = toolCall?.rawInput
       const detail =
         rawInput !== undefined

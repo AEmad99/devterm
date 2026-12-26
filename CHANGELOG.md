@@ -3,6 +3,19 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## Unreleased
+
+### Changed
+
+- **Agent chat redesigned** after [T3 Code](https://github.com/pingdotgg/t3code) (MIT, © 2026 T3 Tools Inc.): centred conversation, a single composer card, a foldable work log with "Worked for" timing, highlighted code blocks, approval cards, and one picker for agent, model and effort. It uses the active DevTerm theme and adapts to the narrow side column.
+- Messages sent while the agent is working are queued and can be edited or removed. Drafts are kept per session.
+
+### Fixed
+
+- **Slash commands appear as soon as you type `/`.** The menu used to stay empty until slow agent CLI checks finished. It now also lists your own commands and skills from project and personal folders, including on SSH hosts when the agent runs there.
+- Picking a slash command no longer discards the rest of the draft, and switching agent no longer keeps the previous agent's model.
+- A failure while preparing a message is shown in the chat instead of leaving it stuck.
+
 ## 1.11.0 — 2026-12-25
 
 ### Performance & Size

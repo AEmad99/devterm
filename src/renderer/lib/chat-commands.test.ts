@@ -7,6 +7,7 @@ import {
   insertSlashCommand,
   parseSubmittedSlashCommand
 } from './chat-commands'
+import { mergeCommands, UNDESCRIBED_COMMAND } from '@shared/chat-catalog'
 import { resolveEffortBars } from '../components/agent/EffortGlyph'
 
 describe('chat-commands', () => {
@@ -33,6 +34,33 @@ describe('chat-commands', () => {
       filterSlashCommands(cmds, 'diff').map((c) => c.name),
       ['review']
     )
+  })
+
+  it('ranks exact, prefix, word start, then loose matches', () => {
+    const cmds = ['undebug', 'oc-debug', 'debug-node', 'debug'].map((name) => ({
+      name,
+      description: 'x',
+      source: 'agent' as const
+    }))
+    assert.deepEqual(
+      filterSlashCommands(cmds, 'debug').map((c) => c.name),
+      ['debug', 'debug-node', 'oc-debug', 'undebug']
+    )
+  })
+
+  it('keeps file commands first and borrows a missing description', () => {
+    const merged = mergeCommands(
+      [
+        { name: 'deploy', description: 'Mine', source: 'agent', scope: 'project' },
+        { name: '/review', description: UNDESCRIBED_COMMAND, source: 'agent' }
+      ],
+      [{ name: 'review', description: 'Review a diff', argsHint: '[target]', source: 'agent' }]
+    )
+    assert.equal(merged[0].name, 'deploy')
+    const review = merged.filter((c) => c.name === 'review')
+    assert.equal(review.length, 1)
+    assert.equal(review[0].description, 'Review a diff')
+    assert.equal(review[0].argsHint, '[target]')
   })
 
   it('inserts command cleanly and parses submitted commands', () => {

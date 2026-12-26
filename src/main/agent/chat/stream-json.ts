@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto'
 import type { AgentChatSlashCommand, AgentChatToolStatus, AgentKind } from '@shared/types'
+import { UNDESCRIBED_COMMAND } from '@shared/chat-catalog'
 
 export interface StreamJsonCatalogUpdate {
   model?: string
@@ -23,7 +24,9 @@ export interface StreamJsonCallbacks {
 }
 
 function asObj(v: unknown): Record<string, unknown> | undefined {
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
+  return v && typeof v === 'object' && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : undefined
 }
 
 function asStr(v: unknown): string | undefined {
@@ -33,7 +36,16 @@ function asStr(v: unknown): string | undefined {
 function summarizeInput(input: unknown): string | undefined {
   const obj = asObj(input)
   if (!obj) return typeof input === 'string' ? input.slice(0, 140) : undefined
-  for (const key of ['command', 'cmd', 'path', 'file_path', 'filePath', 'pattern', 'query', 'url']) {
+  for (const key of [
+    'command',
+    'cmd',
+    'path',
+    'file_path',
+    'filePath',
+    'pattern',
+    'query',
+    'url'
+  ]) {
     const val = obj[key]
     if (typeof val === 'string' && val.trim()) {
       return val.replace(/\s+/g, ' ').trim().slice(0, 140)
@@ -177,7 +189,11 @@ export class StreamJsonTurnParser {
       return
     }
 
-    if (pType === 'run.reasoning.delta' || pType === 'reasoning.delta' || pType === 'thinking.delta') {
+    if (
+      pType === 'run.reasoning.delta' ||
+      pType === 'reasoning.delta' ||
+      pType === 'thinking.delta'
+    ) {
       const t = asStr(payload.text) || asStr(payload.delta)
       if (t) {
         this.sawDeltaThinking = true
@@ -251,7 +267,7 @@ export class StreamJsonTurnParser {
                 if (typeof item === 'string') {
                   const clean = item.trim().replace(/^\/+/, '')
                   return clean
-                    ? { name: clean, description: 'Agent command', source: 'agent' }
+                    ? { name: clean, description: UNDESCRIBED_COMMAND, source: 'agent' }
                     : null
                 }
                 const obj = asObj(item)
@@ -259,7 +275,7 @@ export class StreamJsonTurnParser {
                 if (!clean) return null
                 return {
                   name: clean,
-                  description: asStr(obj?.description)?.trim() || 'Agent command',
+                  description: asStr(obj?.description)?.trim() || UNDESCRIBED_COMMAND,
                   source: 'agent' as const
                 }
               })
@@ -442,7 +458,9 @@ export class StreamJsonTurnParser {
 
     if (type === 'error') {
       const errObj = asObj(ev.error)
-      this.cb.onError?.(asStr(ev.message) || asStr(errObj?.message) || asStr(ev.error) || 'Agent error')
+      this.cb.onError?.(
+        asStr(ev.message) || asStr(errObj?.message) || asStr(ev.error) || 'Agent error'
+      )
       return
     }
 

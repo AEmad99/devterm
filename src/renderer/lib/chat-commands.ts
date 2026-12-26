@@ -26,32 +26,42 @@ export function findActiveSlashTrigger(text: string, cursor: number): ActiveSlas
   return { start: lineStart, end: safeCursor, query }
 }
 
-/**
- * Fuzzy-filter and rank slash commands for the active `/` query.
- * Exact prefix matches appear first, followed by substring matches, keeping
- * agent-reported commands prominent alongside DevTerm built-ins.
- */
+/** Lower is better; null means no match. */
+function commandRank(cmd: AgentChatSlashCommand, q: string): number | null {
+  const name = cmd.name.toLowerCase()
+  if (name === q) return 0
+  if (name.startsWith(q)) return 1
+  // `/debug` should find `oc-debug` and `git:debug` ahead of mid-word matches.
+  if (name.split(/[-_:./]/).some((word) => word.startsWith(q))) return 2
+  if (name.includes(q)) return 3
+  if (` ${cmd.description.toLowerCase()}`.includes(` ${q}`)) return 4
+  let at = -1
+  for (const ch of q) {
+    at = name.indexOf(ch, at + 1)
+    if (at < 0) return null
+  }
+  return 5
+}
+
+/** Filter and rank slash commands for the active `/` query. */
 export function filterSlashCommands(
   commands: readonly AgentChatSlashCommand[],
   query: string,
-  limit = 40
+  limit = 200
 ): AgentChatSlashCommand[] {
   const q = query.trim().toLowerCase().replace(/^\/+/, '')
   if (!q) return commands.slice(0, limit)
-
-  const scored: Array<{ cmd: AgentChatSlashCommand; score: number }> = []
-  for (const cmd of commands) {
-    const name = cmd.name.toLowerCase()
-    const desc = cmd.description.toLowerCase()
-    let score = -1
-    if (name === q) score = 1000
-    else if (name.startsWith(q)) score = 700 - name.length
-    else if (name.includes(q)) score = 400 - name.indexOf(q)
-    else if (desc.includes(q)) score = 150
-    if (score >= 0) scored.push({ cmd, score })
-  }
-  scored.sort((a, b) => b.score - a.score || a.cmd.name.localeCompare(b.cmd.name))
-  return scored.slice(0, limit).map((s) => s.cmd)
+  return commands
+    .map((cmd) => ({ cmd, rank: commandRank(cmd, q) }))
+    .filter((s): s is { cmd: AgentChatSlashCommand; rank: number } => s.rank !== null)
+    .sort(
+      (a, b) =>
+        a.rank - b.rank ||
+        a.cmd.name.length - b.cmd.name.length ||
+        a.cmd.name.localeCompare(b.cmd.name)
+    )
+    .slice(0, limit)
+    .map((s) => s.cmd)
 }
 
 /** Replace an active `/query` trigger with `/<name> ` and return new text + cursor. */
@@ -73,12 +83,10 @@ export function insertSlashCommand(
  * Parse a leading slash command submitted as a prompt (`/<cmd> [args]`).
  * Returns null for ordinary prompts or multi-line messages not starting with `/`.
  */
-export function parseSubmittedSlashCommand(
-  text: string
-): { name: string; args: string } | null {
+export function parseSubmittedSlashCommand(text: string): { name: string; args: string } | null {
   const trimmed = text.trim()
   if (!trimmed.startsWith('/')) return null
-  const match = trimmed.match(/^\/([a-zA-Z0-9][a-zA-Z0-9_:-]*)(?:\s+([\s\S]*))?$/)
+  const match = trimmed.match(/^\/([a-zA-Z0-9][a-zA-Z0-9_:.-]*)(?:\s+([\s\S]*))?$/)
   if (!match) return null
   return {
     name: match[1].toLowerCase(),

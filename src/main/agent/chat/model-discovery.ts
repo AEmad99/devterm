@@ -5,7 +5,6 @@ import { join } from 'path'
 import { promisify } from 'util'
 import type {
   AgentChatModelOption,
-  AgentChatSlashCommand,
   AgentExecutionMode,
   AgentKind,
   HostContext
@@ -20,7 +19,7 @@ import { resolveMuseBin } from '../muse-launch'
 import { resolveOpencodeBin } from '../opencode-launch'
 import { isAbsoluteOrRelPath, withBinDirOnPath } from '../resolve-cli'
 import { buildRemoteChatShellCommand, buildWindowsCmdLine } from './transport'
-import { getDefaultEfforts, mergeCommands, mergeModels } from './catalog'
+import { getDefaultEfforts, mergeModels } from './catalog'
 
 const execFileAsync = promisify(execFile)
 
@@ -31,13 +30,12 @@ export interface DiscoveredCliCatalog {
   models: AgentChatModelOption[]
   currentModel?: string
   currentEffort?: string
-  commands: AgentChatSlashCommand[]
   discoveredAt: number
 }
 
 const discoveryCache = new Map<string, DiscoveredCliCatalog>()
 
-/** Clear cached CLI model/command discoveries (used by tests or manual refresh). */
+/** Clear cached CLI model discoveries (used by tests or manual refresh). */
 export function clearModelDiscoveryCache(prefix?: string): void {
   if (!prefix) {
     discoveryCache.clear()
@@ -49,7 +47,9 @@ export function clearModelDiscoveryCache(prefix?: string): void {
 }
 
 function asObj(v: unknown): Record<string, unknown> | undefined {
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
+  return v && typeof v === 'object' && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : undefined
 }
 
 function asStr(v: unknown): string | undefined {
@@ -70,7 +70,8 @@ function inferModelGroup(kind: AgentKind, id: string, provider?: string): string
   if (lower.startsWith('gpt-') || /^o[1-9]/.test(lower)) return 'OpenAI'
   if (lower.startsWith('gemini')) return 'Google'
   if (lower.startsWith('grok') || lower.startsWith('composer')) return 'xAI'
-  if (lower.startsWith('kimi') || lower.startsWith('k2') || lower.startsWith('k3')) return 'Moonshot'
+  if (lower.startsWith('kimi') || lower.startsWith('k2') || lower.startsWith('k3'))
+    return 'Moonshot'
   if (lower.startsWith('muse') || lower.startsWith('llama')) return 'Meta'
   if (lower === 'auto') return 'Cursor'
   switch (kind) {
@@ -423,11 +424,8 @@ export function parseCliModelListOutput(
         if (!rawId || !looksLikeModelId(rawId)) return
         const provider = asStr(obj.provider)?.trim() || parentProvider
         const id =
-          kind === 'opencode' && provider && !rawId.includes('/')
-            ? `${provider}/${rawId}`
-            : rawId
-        const label =
-          asStr(obj.display_name)?.trim() || asStr(obj.name)?.trim() || rawId
+          kind === 'opencode' && provider && !rawId.includes('/') ? `${provider}/${rawId}` : rawId
+        const label = asStr(obj.display_name)?.trim() || asStr(obj.name)?.trim() || rawId
         if (obj.current === true || obj.default === true || obj.isDefault === true) {
           currentModel = id
         }
@@ -525,11 +523,14 @@ export function parseCliModelListOutput(
       .replace(/\s*\((?:current|default|active)\)\s*/gi, ' ')
       .replace(/\s+/g, ' ')
       .trim()
-    const provider = firstToken.includes('/') ? firstToken.slice(0, firstToken.indexOf('/')) : undefined
+    const provider = firstToken.includes('/')
+      ? firstToken.slice(0, firstToken.indexOf('/'))
+      : undefined
     if (isMarkedCurrent && !currentModel) currentModel = firstToken
     models.push({
       id: firstToken,
-      label: cleanRest && cleanRest.length <= 48 && !cleanRest.includes('  ') ? cleanRest : firstToken,
+      label:
+        cleanRest && cleanRest.length <= 48 && !cleanRest.includes('  ') ? cleanRest : firstToken,
       provider,
       group: inferModelGroup(kind, firstToken, provider)
     })
@@ -584,95 +585,11 @@ async function runLocalProbe(
   }
 }
 
-/**
- * Discover custom project/user slash commands (e.g. `.claude/commands/*.md`,
- * `~/.claude/commands/*.md`, `.cursor/commands/*.md`, `.agents/skills/<name>/SKILL.md`).
- */
-export async function discoverLocalCustomSlashCommands(
-  cwd?: string,
-  kind?: AgentKind
-): Promise<AgentChatSlashCommand[]> {
-  const found: AgentChatSlashCommand[] = []
-  const home = homedir()
-
-  const scanMdDir = async (dir: string, source: 'agent' | 'skill', prefix = '') => {
-    let entries
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const ent of entries) {
-      if (found.length >= 60) break
-      if (ent.isFile() && ent.name.endsWith('.md')) {
-        const base = ent.name.slice(0, -3).trim()
-        if (!base || base.startsWith('.')) continue
-        const fullName = prefix ? `${prefix}:${base}` : base
-        let desc = source === 'skill' ? 'Project skill' : 'Custom command'
-        try {
-          const head = (await fs.readFile(join(dir, ent.name), 'utf8')).slice(0, 600)
-          const fmDesc = head.match(/^\s*description\s*:\s*["']?([^\r\n"']+)["']?/m)
-          const firstLine = head
-            .split(/\r?\n/)
-            .map((l) => l.trim())
-            .find((l) => l && !l.startsWith('---') && !l.startsWith('#'))
-          desc = (fmDesc?.[1] || firstLine || desc).slice(0, 90)
-        } catch {
-          /* ignore */
-        }
-        found.push({ name: fullName, description: desc, source })
-      }
-    }
-  }
-
-  const scanSkillsDir = async (dir: string) => {
-    let entries
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const ent of entries) {
-      if (found.length >= 60) break
-      if (!ent.isDirectory() || ent.name.startsWith('.')) continue
-      const skillFile = join(dir, ent.name, 'SKILL.md')
-      const head = (await readTextSafe(skillFile))?.slice(0, 600)
-      if (!head) continue
-      const fmDesc = head.match(/^\s*description\s*:\s*["']?([^\r\n"']+)["']?/m)
-      found.push({
-        name: ent.name,
-        description: (fmDesc?.[1] || 'Workspace skill').slice(0, 90),
-        source: 'skill'
-      })
-    }
-  }
-
-  const tasks: Promise<void>[] = []
-  if (kind === 'claude' || !kind) {
-    tasks.push(scanMdDir(join(home, '.claude', 'commands'), 'agent'))
-    if (cwd) tasks.push(scanMdDir(join(cwd, '.claude', 'commands'), 'agent'))
-  }
-  if (kind === 'cursor' && cwd) {
-    tasks.push(scanMdDir(join(cwd, '.cursor', 'commands'), 'agent'))
-  }
-  if (cwd) {
-    tasks.push(scanSkillsDir(join(cwd, '.agents', 'skills')))
-    tasks.push(scanSkillsDir(join(cwd, '.claude', 'skills')))
-  }
-  await Promise.all(tasks)
-  return found
-}
-
-async function discoverLocalCatalog(
-  kind: AgentKind,
-  cwd?: string
-): Promise<DiscoveredCliCatalog> {
+async function discoverLocalCatalog(kind: AgentKind): Promise<DiscoveredCliCatalog> {
   const home = homedir()
   let models: AgentChatModelOption[] = []
   let currentModel: string | undefined
   let currentEffort: string | undefined
-
-  const commandsPromise = discoverLocalCustomSlashCommands(cwd, kind)
 
   switch (kind) {
     case 'devterm': {
@@ -687,7 +604,8 @@ async function discoverLocalCatalog(
           const st = asObj(JSON.parse(settingsRaw))
           const defProv = asStr(st?.defaultProvider)?.trim()
           const defModel = asStr(st?.defaultModel)?.trim()
-          if (defModel) currentModel = defProv && !defModel.includes('/') ? `${defProv}/${defModel}` : defModel
+          if (defModel)
+            currentModel = defProv && !defModel.includes('/') ? `${defProv}/${defModel}` : defModel
           currentEffort = asStr(st?.defaultThinkingLevel)?.trim() || undefined
         } catch {
           /* ignore */
@@ -816,12 +734,10 @@ async function discoverLocalCatalog(
     }
   }
 
-  const commands = await commandsPromise
   return {
     models,
     currentModel,
     currentEffort,
-    commands,
     discoveredAt: Date.now()
   }
 }
@@ -834,7 +750,7 @@ async function discoverRemoteNativeCatalog(
 ): Promise<DiscoveredCliCatalog> {
   const ctx: HostContext | undefined = ssh.getContext(sessionId)
   if (!ctx) {
-    return { models: [], commands: [], discoveredAt: Date.now() }
+    return { models: [], discoveredAt: Date.now() }
   }
   const isWin = ctx.os === 'windows'
 
@@ -849,7 +765,10 @@ async function discoverRemoteNativeCatalog(
     return res && res.code === 0 ? res.stdout : ''
   }
 
-  const readRemoteFile = async (posixPath: string, winPath: string): Promise<string | undefined> => {
+  const readRemoteFile = async (
+    posixPath: string,
+    winPath: string
+  ): Promise<string | undefined> => {
     const cmd = isWin
       ? `powershell.exe -NoLogo -NoProfile -NonInteractive -Command "if (Test-Path '${winPath}') { Get-Content -Raw -Encoding UTF8 '${winPath}' }"`
       : `cat ${posixPath} 2>/dev/null || true`
@@ -949,14 +868,12 @@ async function discoverRemoteNativeCatalog(
     models,
     currentModel,
     currentEffort,
-    commands: [],
     discoveredAt: Date.now()
   }
 }
 
 /**
- * Discover live CLI models, active CLI default model/effort, and custom slash
- * commands for either a local/bridge agent or a `remote-native` SSH agent.
+ * Discover live CLI models and the active CLI default model/effort for either a local/bridge agent or a `remote-native` SSH agent.
  * Cached for 60s per `(scope, kind, cwd)` and bypassable via `forceRefresh`.
  */
 export async function discoverCliCatalog(opts: {
@@ -984,11 +901,8 @@ export async function discoverCliCatalog(opts: {
 
   const result = isRemoteNative
     ? await discoverRemoteNativeCatalog(opts.ssh!, opts.sessionId, opts.kind, opts.cwd)
-    : await discoverLocalCatalog(opts.kind, opts.cwd)
+    : await discoverLocalCatalog(opts.kind)
 
   discoveryCache.set(cacheKey, result)
-  return {
-    ...result,
-    commands: mergeCommands(result.commands, [])
-  }
+  return result
 }

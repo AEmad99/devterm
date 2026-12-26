@@ -50,7 +50,11 @@ import { buildMuseMd, museReasoningEffort, prepareMuseLaunch } from '../muse-lau
 import { assertAgentBinPath } from '../agent-bin'
 import { withBinDirOnPath } from '../resolve-cli'
 import { resolveAgentWorkspaceDir } from '../workspace-dirs'
-import { LocalHostBackend, SshHostBackend, localContext as buildLocalContext } from '../host-backend'
+import {
+  LocalHostBackend,
+  SshHostBackend,
+  localContext as buildLocalContext
+} from '../host-backend'
 import { formatPromptWithMentions, readMentionedFiles } from '../workspace-files'
 import { PiRpcClient } from './pi-rpc'
 import { AcpClient, type AcpCatalogUpdate } from './acp-client'
@@ -64,6 +68,11 @@ import {
   mergeModels,
   toAgentEffort
 } from './catalog'
+import {
+  discoverCustomCommands,
+  expandCustomCommand,
+  type DiscoveredCommand
+} from './command-discovery'
 import { discoverCliCatalog } from './model-discovery'
 import { StreamJsonTurnParser, type StreamJsonCatalogUpdate } from './stream-json'
 import {
@@ -102,7 +111,7 @@ interface ChatRuntime {
   availableModels?: AgentChatModelOption[]
   availableEfforts?: string[]
   commands?: AgentChatSlashCommand[]
-  /** Commands explicitly advertised by the live backend or project command files. */
+  /** Commands the live backend advertised, so it can run them itself. */
   nativeCommandNames: Set<string>
 
   // Persistent protocol handles
@@ -252,13 +261,7 @@ export function buildStreamJsonSpec(opts: {
       const sandbox = opts.isLocalNative ? 'workspace-write' : 'read-only'
       const eff = codexReasoningEffort(effort)
       if (nativeSessionId) {
-        const args = [
-          'exec',
-          '--json',
-          '--skip-git-repo-check',
-          '-c',
-          `sandbox_mode=${sandbox}`
-        ]
+        const args = ['exec', '--json', '--skip-git-repo-check', '-c', `sandbox_mode=${sandbox}`]
         if (model?.trim()) args.push('-m', model.trim())
         if (eff) args.push('-c', `model_reasoning_effort=${eff}`)
         args.push('resume', nativeSessionId, '-')
@@ -371,58 +374,62 @@ export class AgentChatManager {
     executionMode?: AgentExecutionMode
     cwd?: string
     forceRefresh?: boolean
+    commandsOnly?: boolean
   }): Promise<AgentChatCatalog> {
-    const { sessionId, kind, forceRefresh } = opts
+    const { sessionId, kind, forceRefresh, commandsOnly } = opts
     const rt = this.runtimes.get(sessionId)
     const sessionKind =
-      opts.sessionKind ?? rt?.sessionKind ?? (this.deps.ssh.getContext(sessionId) ? 'remote' : 'local')
+      opts.sessionKind ??
+      rt?.sessionKind ??
+      (this.deps.ssh.getContext(sessionId) ? 'remote' : 'local')
     const executionMode: AgentExecutionMode =
       sessionKind === 'local' || kind === 'devterm'
         ? 'local-bridge'
         : (opts.executionMode ?? rt?.executionMode ?? 'remote-native')
     const cwd = opts.cwd?.trim() || rt?.cwd || this.cwds.get(sessionId)
 
-    const [builtinCaps, discovered] = await Promise.all([
-      kind === 'devterm' || kind === 'pi'
+    const [customCommands, builtinCaps, discovered] = await Promise.all([
+      this.customCommands({ sessionId, kind, sessionKind, executionMode, cwd, forceRefresh }),
+      !commandsOnly && (kind === 'devterm' || kind === 'pi')
         ? getBuiltinAgentCapabilities(Boolean(forceRefresh)).catch(() => undefined)
-        : Promise.resolve(undefined),
-      discoverCliCatalog({
-        sessionId,
-        kind,
-        sessionKind,
-        executionMode,
-        cwd,
-        ssh: sessionKind === 'remote' ? this.deps.ssh : undefined,
-        forceRefresh
-      }).catch(() => ({
-        models: [] as AgentChatModelOption[],
-        currentModel: undefined,
-        currentEffort: undefined,
-        commands: [] as AgentChatSlashCommand[],
-        discoveredAt: Date.now()
-      }))
+        : undefined,
+      commandsOnly
+        ? undefined
+        : discoverCliCatalog({
+            sessionId,
+            kind,
+            sessionKind,
+            executionMode,
+            cwd,
+            ssh: sessionKind === 'remote' ? this.deps.ssh : undefined,
+            forceRefresh
+          }).catch(() => undefined)
     ])
 
     const base = buildInitialCatalog(kind, builtinCaps)
     const sameKind = rt && rt.kind === kind
 
     // Priority: live session runtime > live CLI probe/cache > bundled/curated presets
-    const discoveredAndBase = mergeModels(discovered.models, base.models)
-    const models = sameKind
-      ? mergeModels(rt.availableModels, discoveredAndBase)
-      : discoveredAndBase
-    const efforts =
-      sameKind && rt.availableEfforts?.length ? rt.availableEfforts : base.efforts
-    const discoveredCmds = discovered.commands.filter((c) => c.source !== 'builtin')
-    const commands = sameKind
-      ? mergeCommands(rt.commands, mergeCommands(discoveredCmds, getDefaultCommands(kind)))
-      : mergeCommands(discoveredCmds, getDefaultCommands(kind))
+    const discoveredAndBase = mergeModels(discovered?.models, base.models)
+    const models = sameKind ? mergeModels(rt.availableModels, discoveredAndBase) : discoveredAndBase
+    const efforts = sameKind && rt.availableEfforts?.length ? rt.availableEfforts : base.efforts
+    const customEntries = customCommands.map(
+      ({ name, description, source, argsHint, scope }): AgentChatSlashCommand => ({
+        name,
+        description,
+        source,
+        argsHint,
+        scope
+      })
+    )
+    // Files carry real descriptions and a scope; stream-json only reports names.
+    const commands = mergeCommands(
+      customEntries,
+      sameKind ? (rt.commands ?? []) : getDefaultCommands(kind)
+    )
 
-    if (sameKind) {
-      for (const c of discoveredCmds) rt.nativeCommandNames.add(c.name.toLowerCase())
-      if (discovered.models.length > 0) {
-        rt.availableModels = models
-      }
+    if (sameKind && discovered?.models.length) {
+      rt.availableModels = models
     }
 
     return {
@@ -430,18 +437,71 @@ export class AgentChatManager {
       model:
         (sameKind ? rt.model : undefined) ??
         this.selectedModels.get(sessionId) ??
-        discovered.currentModel,
+        discovered?.currentModel,
       effort:
         (sameKind ? rt.effort : undefined) ??
         this.selectedEfforts.get(sessionId) ??
-        discovered.currentEffort,
+        discovered?.currentEffort,
       models,
       efforts,
       commands
     }
   }
 
-  async setModel(sessionId: string, model: string, _kind?: AgentKind): Promise<AgentChatState | null> {
+  private customCommands(opts: {
+    sessionId: string
+    kind: AgentKind
+    sessionKind: 'local' | 'remote'
+    executionMode: AgentExecutionMode
+    cwd?: string
+    forceRefresh?: boolean
+  }): Promise<DiscoveredCommand[]> {
+    return discoverCustomCommands({
+      sessionId: opts.sessionId,
+      kind: opts.kind,
+      sessionKind: opts.sessionKind,
+      runsOnHost: opts.sessionKind === 'remote' && opts.executionMode === 'remote-native',
+      cwd: opts.cwd,
+      ssh: opts.sessionKind === 'remote' ? this.deps.ssh : undefined,
+      forceRefresh: opts.forceRefresh
+    })
+  }
+
+  /**
+   * Prompt to send for `/name args`. Commands the backend can run go through
+   * unchanged; command files and curated workflows are expanded for CLIs that
+   * would otherwise treat `/name` as plain text.
+   */
+  private async resolveSlashPrompt(
+    rt: ChatRuntime,
+    name: string,
+    args: string,
+    raw: string
+  ): Promise<string> {
+    if (rt.nativeCommandNames.has(name)) return raw
+    const custom = (
+      await this.customCommands({
+        sessionId: rt.sessionId,
+        kind: rt.kind,
+        sessionKind: rt.sessionKind,
+        executionMode: rt.executionMode,
+        cwd: rt.cwd
+      })
+    ).find((c) => c.name.toLowerCase() === name)
+    if (custom) {
+      // `claude -p` runs its own command files when it works in the same folder.
+      const sameFolder = rt.sessionKind === 'local' || rt.executionMode === 'remote-native'
+      if (rt.kind === 'claude' && sameFolder) return raw
+      return expandCustomCommand(custom, args)
+    }
+    return expandWorkflowSlashCommand(name, args, rt.kind) ?? raw
+  }
+
+  async setModel(
+    sessionId: string,
+    model: string,
+    _kind?: AgentKind
+  ): Promise<AgentChatState | null> {
     const clean = model.trim()
     if (clean) {
       this.selectedModels.set(sessionId, clean)
@@ -470,7 +530,11 @@ export class AgentChatManager {
     return this.snapshot(rt)
   }
 
-  async setEffort(sessionId: string, effort: string, _kind?: AgentKind): Promise<AgentChatState | null> {
+  async setEffort(
+    sessionId: string,
+    effort: string,
+    _kind?: AgentKind
+  ): Promise<AgentChatState | null> {
     const clean = effort.trim()
     if (clean) {
       this.selectedEfforts.set(sessionId, clean)
@@ -554,7 +618,7 @@ export class AgentChatManager {
 
   private async syncPiCatalog(rt: ChatRuntime, client: PiRpcClient): Promise<void> {
     const [state, models, levels, commands] = await Promise.all([
-      client.getState().catch(() => ({} as { model?: string; thinkingLevel?: string })),
+      client.getState().catch(() => ({}) as { model?: string; thinkingLevel?: string }),
       client.getAvailableModels().catch(() => [] as AgentChatModelOption[]),
       client.getAvailableThinkingLevels().catch(() => [] as string[]),
       client.getCommands().catch(() => [] as AgentChatSlashCommand[])
@@ -702,11 +766,13 @@ export class AgentChatManager {
     }
 
     const rawPrompt = opts.prompt.trim()
-    const slashMatch = rawPrompt.match(/^\/([a-zA-Z0-9][a-zA-Z0-9_:-]*)(?:\s+([\s\S]*))?$/)
+    const slashMatch = rawPrompt.match(/^\/([a-zA-Z0-9][a-zA-Z0-9_:.-]*)(?:\s+([\s\S]*))?$/)
     const slashCmd = slashMatch ? slashMatch[1].toLowerCase() : null
     const slashArgs = slashMatch ? (slashMatch[2] ?? '').trim() : ''
 
-    const mentions: AgentChatMention[] = (opts.mentions ?? []).filter((m) => Boolean(m.path?.trim()))
+    const mentions: AgentChatMention[] = (opts.mentions ?? []).filter((m) =>
+      Boolean(m.path?.trim())
+    )
     const userMsg: AgentChatMessage = {
       id: randomUUID(),
       role: 'user',
@@ -773,9 +839,7 @@ export class AgentChatManager {
         parts: [
           {
             type: 'text',
-            text: ok
-              ? `Session renamed to **${slashArgs}**.`
-              : `Could not rename session via RPC.`
+            text: ok ? `Session renamed to **${slashArgs}**.` : `Could not rename session via RPC.`
           }
         ],
         status: 'done'
@@ -786,36 +850,7 @@ export class AgentChatManager {
       return this.snapshot(rt)
     }
 
-    // Build the prompt sent to the agent.
-    // - If the user submitted a curated workflow slash command (e.g. `/review`,
-    //   `/plan`, `/diff`, `/init`, `/compact`) that the live backend did NOT
-    //   natively advertise, expand it into an explicit prompt so headless CLIs
-    //   and ACP servers execute it cleanly instead of failing or echoing `/review`.
-    // - Local / remote-native agents sit directly in the workspace and can read files natively.
-    //   Still inline if the user explicitly toggled `inlineMentions`.
-    // - Remote `local-bridge` agents run locally in a scratch workspace, so automatically read
-    //   `@mentioned` remote files over SFTP and attach them right in the prompt!
-    let dispatchPrompt = rawPrompt
-    if (slashCmd && !rt.nativeCommandNames.has(slashCmd)) {
-      const expanded = expandWorkflowSlashCommand(slashCmd, slashArgs, rt.kind)
-      if (expanded) dispatchPrompt = expanded
-    }
-
-    const shouldInline =
-      mentions.length > 0 &&
-      (opts.inlineMentions === true || (!isLocal && effectiveMode === 'local-bridge'))
-    const snapshots = shouldInline
-      ? await readMentionedFiles({
-          sessionId: opts.sessionId,
-          sessionKind: opts.sessionKind,
-          cwd: rt.cwd,
-          paths: mentions.map((m) => m.path),
-          ssh: this.deps.ssh
-        })
-      : undefined
-    const formattedPrompt = formatPromptWithMentions(dispatchPrompt, mentions, snapshots)
-
-    // Create streaming assistant placeholder message
+    // Mark the turn as running before any file read, so a second send cannot slip in.
     const assistantMsg: AgentChatMessage = {
       id: randomUUID(),
       role: 'assistant',
@@ -832,6 +867,48 @@ export class AgentChatManager {
     rt.error = undefined
     this.deps.emitEvent(rt.sessionId, { type: 'message', message: assistantMsg })
     this.emitState(rt)
+
+    // Build the prompt sent to the agent.
+    // - If the user submitted a curated workflow slash command (e.g. `/review`,
+    //   `/plan`, `/diff`, `/init`, `/compact`) that the live backend did NOT
+    //   natively advertise, expand it into an explicit prompt so headless CLIs
+    //   and ACP servers execute it cleanly instead of failing or echoing `/review`.
+    // - Local / remote-native agents sit directly in the workspace and can read files natively.
+    //   Still inline if the user explicitly toggled `inlineMentions`.
+    // - Remote `local-bridge` agents run locally in a scratch workspace, so automatically read
+    //   `@mentioned` remote files over SFTP and attach them right in the prompt!
+    // - Custom command and skill files are run natively where the CLI supports it,
+    //   otherwise expanded from the file.
+    let formattedPrompt: string
+    try {
+      const dispatchPrompt = slashCmd
+        ? await this.resolveSlashPrompt(rt, slashCmd, slashArgs, rawPrompt)
+        : rawPrompt
+
+      const shouldInline =
+        mentions.length > 0 &&
+        (opts.inlineMentions === true || (!isLocal && effectiveMode === 'local-bridge'))
+      const snapshots = shouldInline
+        ? await readMentionedFiles({
+            sessionId: opts.sessionId,
+            sessionKind: opts.sessionKind,
+            cwd: rt.cwd,
+            paths: mentions.map((m) => m.path),
+            ssh: this.deps.ssh
+          })
+        : undefined
+      formattedPrompt = formatPromptWithMentions(dispatchPrompt, mentions, snapshots)
+    } catch (err) {
+      this.finishMessage(
+        rt,
+        assistantMsg,
+        'error',
+        err instanceof Error ? err.message : String(err)
+      )
+      return this.snapshot(rt)
+    }
+    // Stop or Clear can land while files are being read.
+    if (rt.activeAssistantId !== assistantMsg.id) return this.snapshot(rt)
 
     // Run the turn asynchronously so IPC returns quickly while deltas stream live.
     void this.executeTurn(rt, assistantMsg, formattedPrompt, opts)
@@ -996,8 +1073,7 @@ export class AgentChatManager {
       host: isLocal
         ? new LocalHostBackend()
         : new SshHostBackend(this.deps.ssh, rt.sessionId, () => Boolean(rt.sshDown)),
-      getContext: () =>
-        isLocal ? context : (this.deps.ssh.getContext(rt.sessionId) ?? context),
+      getContext: () => (isLocal ? context : (this.deps.ssh.getContext(rt.sessionId) ?? context)),
       hostDown: () => (isLocal ? false : Boolean(rt.sshDown)),
       airGapped: false,
       policy,
@@ -1064,7 +1140,12 @@ export class AgentChatManager {
       await this.runStreamJsonTurn(rt, msg, prompt, opts, context)
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err)
-      this.finishMessage(rt, msg, rt.abortedTurn ? 'aborted' : 'error', rt.abortedTurn ? undefined : errMsg)
+      this.finishMessage(
+        rt,
+        msg,
+        rt.abortedTurn ? 'aborted' : 'error',
+        rt.abortedTurn ? undefined : errMsg
+      )
     }
   }
 
@@ -1158,7 +1239,9 @@ export class AgentChatManager {
           bin: 'pi',
           args
         })
-        await client.attach((cb) => spawnRemoteChatProcess(this.deps.ssh, rt.sessionId, command, cb))
+        await client.attach((cb) =>
+          spawnRemoteChatProcess(this.deps.ssh, rt.sessionId, command, cb)
+        )
       } else {
         const info = await this.ensureMcpBridge(rt, opts, context)
         const spawnCwd = isLocal ? resolveLocalSpawnCwd(rt.cwd) : undefined
@@ -1606,6 +1689,7 @@ export class AgentChatManager {
     this.teardownProcesses(rt)
     rt.messages = []
     rt.running = false
+    rt.activeAssistantId = undefined
     rt.ready = false
     rt.error = undefined
     rt.nativeSessionId = undefined
