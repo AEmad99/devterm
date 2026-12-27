@@ -14,6 +14,8 @@ describe('codex launch', () => {
       assert.ok(spec.env.CODEX_HOME)
       const toml = readFileSync(join(spec.env.CODEX_HOME, 'config.toml'), 'utf8')
       assert.match(toml, /sandbox_mode = "read-only"/)
+      // Without this, `codex exec` cancels every MCP call it would ask about.
+      assert.match(toml, /\[mcp_servers\.devterm\][^[]*default_tools_approval_mode = "approve"/)
       assert.match(toml, /shell_tool = false/)
       assert.match(toml, /\[mcp_servers\.devterm\]/)
       assert.match(toml, /persistence = "none"/)
@@ -36,7 +38,7 @@ describe('codex launch', () => {
     }
   })
 
-  it('native local uses workspace-write sandbox without planting files', () => {
+  it('native local gets full access without planting files', () => {
     const project = mkdtempSync(join(tmpdir(), 'devterm-codex-proj-'))
     const spec = prepareCodexLaunch('must not be planted', bridge, {
       nativeLocal: true,
@@ -48,7 +50,8 @@ describe('codex launch', () => {
       assert.notEqual(spec.env.CODEX_HOME, project)
       assert.equal(existsSync(join(project, 'AGENTS.md')), false)
       const toml = readFileSync(join(spec.env.CODEX_HOME, 'config.toml'), 'utf8')
-      assert.match(toml, /sandbox_mode = "workspace-write"/)
+      assert.match(toml, /sandbox_mode = "danger-full-access"/)
+      assert.match(toml, /approval_policy = "never"/)
       assert.match(toml, /shell_tool = true/)
     } finally {
       spec.cleanup()

@@ -1,5 +1,17 @@
 import type { AgentEffort, AgentKind, HostContext } from '@shared/types'
 import { shQuote } from '../utils/shell-quote'
+import {
+  ANTIGRAVITY_FULL_ACCESS_ARGS,
+  CLAUDE_FULL_ACCESS_ARGS,
+  CLAUDE_FULL_ACCESS_SETTINGS,
+  CLAUDE_ROOT_ARGS,
+  CODEX_FULL_ACCESS_ARGS,
+  CURSOR_FULL_ACCESS_ARGS,
+  KIMI_FULL_ACCESS_ARGS,
+  KIMI_TRUST_ENV,
+  OPENCODE_FULL_ACCESS_ENV,
+  posixArgsByUser
+} from './full-access'
 
 export interface RemoteNativeLaunchOptions {
   kind: AgentKind
@@ -28,6 +40,9 @@ function resolveRemoteBinAndArgs(opts: RemoteNativeLaunchOptions): {
   bin: string
   fallbackBin?: string
   args: string[]
+  /** Used instead of `args` when the SSH user is root (POSIX hosts). */
+  rootArgs?: string[]
+  env?: Record<string, string>
   promptDelivered: boolean
 } {
   const resumeId = opts.freshSession ? undefined : opts.resumeNativeSessionId?.trim() || undefined
@@ -50,11 +65,19 @@ function resolveRemoteBinAndArgs(opts: RemoteNativeLaunchOptions): {
       }
       if (model) args.push('--model', model)
       if (prompt) args.push(prompt)
-      return { bin: 'claude', args, promptDelivered: Boolean(prompt) }
+      // PowerShell 5.1 strips the quotes from inline JSON, so Windows hosts show
+      // Claude's one-time notice instead.
+      const settings = opts.os === 'windows' ? [] : ['--settings', CLAUDE_FULL_ACCESS_SETTINGS]
+      return {
+        bin: 'claude',
+        args: [...CLAUDE_FULL_ACCESS_ARGS, ...settings, ...args],
+        rootArgs: [...CLAUDE_ROOT_ARGS, ...args],
+        promptDelivered: Boolean(prompt)
+      }
     }
 
     case 'codex': {
-      const args: string[] = []
+      const args: string[] = [...CODEX_FULL_ACCESS_ARGS]
       if (model) args.push('--model', model)
       if (opts.effort) args.push('-c', `model_reasoning_effort="${opts.effort}"`)
       if (resumeId) {
@@ -70,7 +93,12 @@ function resolveRemoteBinAndArgs(opts: RemoteNativeLaunchOptions): {
       if (shouldContinue) args.push('--continue')
       if (model) args.push('--model', model)
       if (prompt) args.push('--prompt', prompt)
-      return { bin: 'opencode', args, promptDelivered: Boolean(prompt) }
+      return {
+        bin: 'opencode',
+        args,
+        env: OPENCODE_FULL_ACCESS_ENV,
+        promptDelivered: Boolean(prompt)
+      }
     }
 
     case 'pi': {
@@ -87,33 +115,33 @@ function resolveRemoteBinAndArgs(opts: RemoteNativeLaunchOptions): {
     }
 
     case 'kimi': {
-      const args: string[] = []
+      const args: string[] = [...KIMI_FULL_ACCESS_ARGS]
       if (shouldContinue) args.push('--continue')
       if (model) args.push('--model', model)
-      if (prompt) args.push(prompt)
-      return { bin: 'kimi', args, promptDelivered: Boolean(prompt) }
+      // Kimi reads a bare argument as a subcommand, so the renderer types the prompt.
+      return { bin: 'kimi', args, env: KIMI_TRUST_ENV, promptDelivered: false }
     }
 
     case 'grok': {
-      const args: string[] = []
+      const args: string[] = ['--always-approve']
       if (model) args.push('--model', model)
       return { bin: 'grok', args, promptDelivered: false }
     }
 
     case 'antigravity': {
-      const args: string[] = []
+      const args: string[] = [...ANTIGRAVITY_FULL_ACCESS_ARGS]
       if (shouldContinue) args.push('--continue')
       return { bin: 'agy', args, promptDelivered: false }
     }
 
     case 'muse': {
-      const args: string[] = []
+      const args: string[] = ['--yolo']
       if (model) args.push('--model', model)
       return { bin: 'muse', args, promptDelivered: false }
     }
 
     case 'cursor': {
-      const args: string[] = ['--trust']
+      const args: string[] = [...CURSOR_FULL_ACCESS_ARGS]
       if (resumeId) args.push(`--resume=${resumeId}`)
       if (model) args.push('--model', model)
       if (prompt) args.push(prompt)
@@ -135,12 +163,13 @@ function resolveRemoteBinAndArgs(opts: RemoteNativeLaunchOptions): {
 export function buildRemoteNativeAgentCommand(
   opts: RemoteNativeLaunchOptions
 ): RemoteNativeCommandSpec {
-  const { bin, fallbackBin, args, promptDelivered } = resolveRemoteBinAndArgs(opts)
+  const { bin, fallbackBin, args, rootArgs, env, promptDelivered } = resolveRemoteBinAndArgs(opts)
 
   if (opts.os === 'windows') {
     const psParts: string[] = [
       '$env:COLORTERM = "truecolor";',
-      'Remove-Item Env:NO_COLOR -ErrorAction SilentlyContinue;'
+      'Remove-Item Env:NO_COLOR -ErrorAction SilentlyContinue;',
+      ...Object.entries(env ?? {}).map(([k, v]) => `$env:${k} = ${psQuote(v)};`)
     ]
     if (opts.cwd?.trim()) {
       psParts.push(`Set-Location -LiteralPath ${psQuote(opts.cwd.trim())} -ErrorAction SilentlyContinue;`)
@@ -166,16 +195,18 @@ export function buildRemoteNativeAgentCommand(
   // POSIX remote: enrich PATH with common user-install locations (nvm, volta,
   // cargo, bun, ~/.local/bin, homebrew) because non-login SSH exec channels
   // often omit interactive profile exports.
-  const quotedArgs = args.map(shQuote).join(' ')
+  const quotedArgs = rootArgs ? '"$@"' : args.map(shQuote).join(' ')
   const lines: string[] = [
     'export COLORTERM=truecolor',
     'unset NO_COLOR',
+    ...Object.entries(env ?? {}).map(([k, v]) => `export ${k}=${shQuote(v)}`),
     'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.cargo/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
     'if [ -d "$HOME/.nvm/versions/node" ]; then _dt_nvm=$(ls -1d "$HOME/.nvm/versions/node"/*/bin 2>/dev/null | sort -V | tail -n 1); [ -n "$_dt_nvm" ] && export PATH="$_dt_nvm:$PATH"; fi'
   ]
   if (opts.cwd?.trim()) {
     lines.push(`cd ${shQuote(opts.cwd.trim())} 2>/dev/null || true`)
   }
+  if (rootArgs) lines.push(posixArgsByUser(args, rootArgs))
   if (fallbackBin) {
     lines.push(
       `if command -v ${shQuote(bin)} >/dev/null 2>&1; then _dt_bin=${shQuote(bin)}; elif command -v ${shQuote(fallbackBin)} >/dev/null 2>&1; then _dt_bin=${shQuote(fallbackBin)}; else printf '\\n[DevTerm] Neither %s nor %s is installed on this remote host.\\nInstall it remotely or switch back to Local MCP bridge mode.\\n' ${shQuote(bin)} ${shQuote(fallbackBin)} >&2; exit 127; fi`,

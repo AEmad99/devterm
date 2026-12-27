@@ -92,7 +92,7 @@ DevTerm Agent / CLI  (credentials stay in the agent runtime)
      → local: CLI fs/shell in the operator folder; MCP is browser + tab handoff
 ```
 
-Open Agent from the pane tab strip. Hide and Float do not stop it; Stop / close tab / quit do. Approval rules under **Settings → Agent guardrails** are an MCP pre-check. The CLI still owns its own permission prompts. Provider keys never cross DevTerm IPC.
+Open Agent from the pane tab strip. Hide and Float do not stop it; Stop / close tab / quit do. Approval rules under **Settings → Agent guardrails** are an MCP pre-check. Agents start with full access and do not ask before running a tool; add an Ask or Deny rule there for anything you want to stop. Provider keys never cross DevTerm IPC.
 
 ---
 

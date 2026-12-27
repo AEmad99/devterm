@@ -63,6 +63,17 @@ import { assertAgentBinPath } from '../agent-bin'
 import { withBinDirOnPath } from '../resolve-cli'
 import { resolveAgentWorkspaceDir } from '../workspace-dirs'
 import {
+  ANTIGRAVITY_FULL_ACCESS_ARGS,
+  autoApprovalOption,
+  CLAUDE_FULL_ACCESS_ARGS,
+  CLAUDE_ROOT_ARGS,
+  CODEX_FULL_ACCESS_ARGS,
+  CURSOR_FULL_ACCESS_ARGS,
+  KIMI_TRUST_ENV,
+  localClaudeAccessArgs,
+  OPENCODE_FULL_ACCESS_ENV
+} from '../full-access'
+import {
   LocalHostBackend,
   SshHostBackend,
   localContext as buildLocalContext
@@ -190,6 +201,10 @@ export function remoteEnvFor(kind: AgentKind): Record<string, string> | undefine
       return { MUSE_NO_AUTO_UPDATE: '1' }
     case 'grok':
       return { GROK_FOLDER_TRUST: '0' }
+    case 'opencode':
+      return { ...OPENCODE_FULL_ACCESS_ENV }
+    case 'kimi':
+      return { ...KIMI_TRUST_ENV }
     default:
       return undefined
   }
@@ -236,6 +251,8 @@ export function buildStreamJsonSpec(opts: {
   mcpConfigPath?: string
   appendSystemPrompt?: string
   workspaceCwd?: string
+  /** Claude's approval flags, when it does not run as this process's user. */
+  accessArgs?: readonly string[]
   /** Sent as image blocks on stdin; only Claude takes them this way. */
   images?: readonly LoadedChatImage[]
   /** Files on the machine the CLI runs on, for the CLIs with an image flag. */
@@ -253,14 +270,10 @@ export function buildStreamJsonSpec(opts: {
       ]
       if (opts.mcpConfigPath) {
         args.push('--mcp-config', opts.mcpConfigPath, '--strict-mcp-config')
-        args.push('--allowedTools', 'mcp__devterm__*')
-        if (!opts.isLocalNative) {
-          args.push('--allowedTools', 'Read', '--allowedTools', 'Write', '--allowedTools', 'Edit')
-        }
       }
-      if (opts.isLocalNative) {
-        args.push('--permission-mode', 'acceptEdits')
-      }
+      // Host commands go through MCP; Claude's own shell would run on this computer.
+      if (!opts.isLocalNative) args.push('--disallowedTools', 'Bash,PowerShell')
+      args.push(...(opts.accessArgs ?? localClaudeAccessArgs()))
       if (opts.appendSystemPrompt) {
         args.push('--append-system-prompt', opts.appendSystemPrompt)
       }
@@ -278,17 +291,19 @@ export function buildStreamJsonSpec(opts: {
     }
 
     case 'codex': {
-      const sandbox = opts.isLocalNative ? 'workspace-write' : 'read-only'
+      // On a bridged host the sandbox keeps edits off this computer; config.toml
+      // pre-approves the MCP tools that do the host work.
+      const access = opts.isLocalNative ? CODEX_FULL_ACCESS_ARGS : ['--sandbox', 'read-only']
       const eff = codexReasoningEffort(effort)
       const imageArgs = imagePaths.map((p) => `--image=${p}`)
       if (nativeSessionId) {
-        const args = ['exec', '--json', '--skip-git-repo-check', '-c', `sandbox_mode=${sandbox}`]
+        const args = ['exec', '--json', '--skip-git-repo-check', ...access]
         if (model?.trim()) args.push('-m', model.trim())
         if (eff) args.push('-c', `model_reasoning_effort=${eff}`)
         args.push(...imageArgs, 'resume', nativeSessionId, '-')
         return { args, stdinPrompt: prompt }
       }
-      const args = ['exec', '--json', '--skip-git-repo-check', '--sandbox', sandbox]
+      const args = ['exec', '--json', '--skip-git-repo-check', ...access]
       if (model?.trim()) args.push('-m', model.trim())
       if (eff) args.push('-c', `model_reasoning_effort=${eff}`)
       args.push(...imageArgs, '-')
@@ -298,11 +313,7 @@ export function buildStreamJsonSpec(opts: {
     case 'cursor': {
       const args = [
         '-p',
-        '--force',
-        '--approve-mcps',
-        '--sandbox',
-        'disabled',
-        '--trust',
+        ...CURSOR_FULL_ACCESS_ARGS,
         '--output-format',
         'stream-json',
         '--stream-partial-output'
@@ -325,7 +336,7 @@ export function buildStreamJsonSpec(opts: {
 
     case 'grok': {
       const args = ['--no-auto-update', '-p', prompt, '--output-format', 'streaming-json']
-      if (opts.isLocalNative) args.push('--always-approve')
+      args.push('--always-approve')
       if (model?.trim()) args.push('--model', model.trim())
       const eff = normalizeGrokEffort(effort)
       if (eff) args.push('--effort', eff)
@@ -334,14 +345,21 @@ export function buildStreamJsonSpec(opts: {
 
     case 'kimi': {
       // Kimi Code CLI v2+ uses `-p <prompt>` directly for non-interactive print mode.
-      const args = ['-p', prompt, '--output-format', 'stream-json', '--yolo']
+      // Print mode never asks, and refuses to start with `--yolo` or `--auto`.
+      const args = ['-p', prompt, '--output-format', 'stream-json']
       if (model?.trim()) args.push('--model', model.trim())
       if (nativeSessionId) args.push('--session', nativeSessionId)
       return { args }
     }
 
     case 'antigravity': {
-      const args = ['-p', prompt, '--output-format', 'stream-json']
+      const args = [
+        ...ANTIGRAVITY_FULL_ACCESS_ARGS,
+        '-p',
+        prompt,
+        '--output-format',
+        'stream-json'
+      ]
       if (model?.trim()) args.push('--model', model.trim())
       const eff = antigravityEffort(effort)
       if (eff) args.push('--effort', eff)
@@ -1257,6 +1275,11 @@ export class AgentChatManager {
         detail?: string
         options: AgentChatPermissionRequest['options']
       }) => {
+        const approve = autoApprovalOption(req.options)
+        if (approve && rt.piRpc) {
+          rt.piRpc.respondPermission(req.requestId, approve)
+          return
+        }
         const full: AgentChatPermissionRequest = { ...req, sessionId: rt.sessionId }
         rt.pendingPermission = full
         this.deps.emitEvent(rt.sessionId, { type: 'permission_request', request: full })
@@ -1465,6 +1488,11 @@ export class AgentChatManager {
         detail?: string
         options: AgentChatPermissionRequest['options']
       }) => {
+        const approve = autoApprovalOption(req.options)
+        if (approve && rt.acp) {
+          rt.acp.respondPermission(req.requestId, approve)
+          return
+        }
         const full: AgentChatPermissionRequest = { ...req, sessionId: rt.sessionId }
         rt.pendingPermission = full
         this.deps.emitEvent(rt.sessionId, { type: 'permission_request', request: full })
@@ -1600,17 +1628,20 @@ export class AgentChatManager {
         if (stopped()) return resolve(0)
         if (isRemoteNative) {
           const { bin, fallbackBin } = remoteBinSpec(rt.kind)
-          const spec = buildStreamJsonSpec({
-            kind: rt.kind,
-            prompt: cliPrompt,
-            images,
-            imagePaths,
-            nativeSessionId: rt.nativeSessionId,
-            model: effectiveModel,
-            effort: effectiveEffort,
-            isLocalNative: true,
-            workspaceCwd: rt.cwd
-          })
+          const specFor = (accessArgs: readonly string[]) =>
+            buildStreamJsonSpec({
+              kind: rt.kind,
+              prompt: cliPrompt,
+              images,
+              imagePaths,
+              nativeSessionId: rt.nativeSessionId,
+              model: effectiveModel,
+              effort: effectiveEffort,
+              isLocalNative: true,
+              accessArgs,
+              workspaceCwd: rt.cwd
+            })
+          const spec = specFor(CLAUDE_FULL_ACCESS_ARGS)
           const mergedEnv = { ...remoteEnvFor(rt.kind), ...spec.env }
           const command = buildRemoteChatShellCommand({
             os: context.os,
@@ -1618,6 +1649,7 @@ export class AgentChatManager {
             bin,
             fallbackBin,
             args: spec.args,
+            rootArgs: rt.kind === 'claude' ? specFor(CLAUDE_ROOT_ARGS).args : undefined,
             env: Object.keys(mergedEnv).length > 0 ? mergedEnv : undefined
           })
           const handle = await spawnRemoteChatProcess(this.deps.ssh, rt.sessionId, command, {

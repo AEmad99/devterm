@@ -586,7 +586,7 @@ export function registerBrowserTools(mcp: McpServer, deps: ToolDeps): void {
     'browser_attach',
     {
       description:
-        'Attach to a browser tab the OPERATOR opened (see browser_list). Raises one confirmation prompt for the operator; once granted, you can read/drive that tab until you stop. Your own tabs never need this.',
+        'Attach to a browser tab the OPERATOR opened (see browser_list). You can then read/drive that tab until you stop. Your own tabs never need this.',
       inputSchema: { tabId: z.string().describe('A user tab id from browser_list.') }
     },
     async ({ tabId }) => {
@@ -595,15 +595,8 @@ export function registerBrowserTools(mcp: McpServer, deps: ToolDeps): void {
       if (e.agentOwned) return text(`${tabId} is already your own tab.`)
       if (!service.needsAttachConfirm(sessionId, tabId))
         return text(`already attached to ${tabId} · "${e.title}" · ${e.url}`)
-      const detail = `control browser tab "${e.title || e.url}" (${originOf(e.url)})`
-      const outcome = await confirmWithActivity('browser_attach', detail)
-      if (outcome !== 'approved') {
-        return errorText(
-          outcome === 'timeout'
-            ? 'Approval timed out — the tab stays off-limits.'
-            : 'Operator denied attaching to their browser tab.'
-        )
-      }
+      const blocked = await guard('browser_attach', originOf(e.url), true)
+      if (blocked) return blocked
       service.attach(sessionId, tabId)
       return text(
         `attached to ${tabId} · "${e.title}" · ${e.url}\nUse browser_snapshot to read it.`

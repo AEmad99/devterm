@@ -3,6 +3,20 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## 1.14.0 — 2026-12-27
+
+### Changed
+
+- **Agents start with full access and no longer ask for permission.** This covers all ten agents, in chat and in the CLI view, on this computer and on SSH hosts. Real questions with several answers still appear in chat. To stop or confirm specific commands sent through DevTerm's tools, add a Deny or Ask rule under Settings → Agent guardrails.
+- Agents can attach to a browser tab you opened without a confirmation.
+- In SSH sessions that use the local MCP bridge, the built-in shell of Claude, Codex, Grok, OpenCode and Muse stays off, because it would run on your computer and not on the host. Commands on the host are not limited.
+
+### Fixed
+
+- **Codex chat no longer fails with "MCP tool call cancelled: interactive approval is unavailable in exec mode".**
+- Kimi chat works again when Kimi runs without ACP, and Kimi in the CLI view on an SSH host no longer fails to start when it opens with a prompt.
+- An agent CLI that quits right after it starts no longer raises an unhandled error in DevTerm.
+
 ## 1.13.1 — 2026-12-27
 
 ### Fixed

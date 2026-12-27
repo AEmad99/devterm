@@ -12,6 +12,7 @@ import {
 } from './resolve-cli'
 import { buildOpencodeMd } from './context'
 import { createRuntimeFile } from './workspace-dirs'
+import { OPENCODE_BRIDGE_ENV, OPENCODE_FULL_ACCESS_ENV } from './full-access'
 
 /**
  * Resolve the interactive `opencode` binary. Never invoked with -p / SDK mode.
@@ -183,7 +184,8 @@ export async function prepareOpencodeLaunch(
     args,
     cwd: project,
     env: {
-      OPENCODE_CONFIG: configPath
+      OPENCODE_CONFIG: configPath,
+      ...(native ? OPENCODE_FULL_ACCESS_ENV : OPENCODE_BRIDGE_ENV)
     },
     promptDelivered,
     cleanup: () => {

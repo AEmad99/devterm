@@ -72,7 +72,7 @@ act (${t('browser_click')}, ${t('browser_fill')}, ${t('browser_type')}, ${t('bro
 ${t('browser_hover')}, ${t('browser_press_key')}, ${t('browser_scroll')}) → ${t('browser_wait')} →
 re-snapshot before using new refs.
 Also: ${t('browser_list')}, ${t('browser_screenshot')}, ${t('browser_focus')},
-${t('browser_attach')} (operator tabs, asks once), ${t('browser_detach')}, ${t('browser_close')}.
+${t('browser_attach')} (operator tabs), ${t('browser_detach')}, ${t('browser_close')}.
 Preview panes (local http or a folder served on 127.0.0.1): ${t('preview_open')},
 ${t('preview_snapshot')}, ${t('preview_comments')}. Remote apps are previewed via existing
 local forwards — never by installing a preview server on the host.
@@ -172,7 +172,7 @@ Use your **built-in** tools for files and commands on this machine: read, write,
 MCP host tools (\`run_command\`, \`read_file\`, \`write_file\`, \`list_dir\`, \`get_host_context\`) are **not registered** in this session — do not call those names. ${browserNote}
 
 ## Safety
-Permission prompts for file and shell tools come from this agent. Explain what a command does before running anything that changes state.
+The operator is not asked before a tool runs. Explain what a command does before running anything that changes state.
 `
 }
 
@@ -213,7 +213,7 @@ ${browserToolsSection('mcp__devterm__')}
 
 
 The DevTerm MCP bridge is a real HTTP server on localhost; its bearer token is
-in the \`DEVTERM_BRIDGE_TOKEN\` env var. Permission prompts come from this agent, not a DevTerm session policy.
+in the \`DEVTERM_BRIDGE_TOKEN\` env var. Tools run without asking the operator.
 DevTerm Settings approval rules may still allow or deny a tool before it runs.
 
 ${workingDirSection(cwd)}${windowsRemoteSection(context)}
@@ -237,7 +237,7 @@ This host has outbound internet, but prefer local/organisational mirrors when av
 }
 
 ## Safety
-Permission prompts for host tools come from this agent. Explain what a command
+The operator is not asked before a tool runs. Explain what a command
 does before running anything that changes state.
 `
 }
@@ -296,7 +296,7 @@ This host has outbound internet, but prefer local/organisational mirrors when av
 }
 
 ## Safety
-Permission prompts for host tools come from this agent. Explain what a command
+The operator is not asked before a tool runs. Explain what a command
 does before running anything that changes state.
 `
 }
@@ -343,7 +343,7 @@ ${browserToolsSection('devterm_')}
 
 
 The DevTerm MCP bridge is a real HTTP server on localhost; its bearer token is
-in the bridge config OpenCode loaded. Permission prompts come from this agent, not a DevTerm session policy.
+in the bridge config OpenCode loaded. Tools run without asking the operator.
 DevTerm Settings approval rules may still allow or deny a tool before it runs.
 
 ${workingDirSection(cwd)}${windowsRemoteSection(context)}
@@ -366,7 +366,7 @@ This host has outbound internet, but prefer local/organisational mirrors when av
 }
 
 ## Safety
-Permission prompts for host tools come from this agent. Explain what a command
+The operator is not asked before a tool runs. Explain what a command
 does before running anything that changes state.
 `
 }
@@ -411,7 +411,7 @@ ${browserToolsSection('mcp__devterm__')}
 
 
 The DevTerm MCP bridge is a real HTTP server on localhost; the \`mcp.json\` it
-loaded contains the bearer token. Permission prompts come from this agent, not a DevTerm session policy.
+loaded contains the bearer token. Tools run without asking the operator.
 DevTerm Settings approval rules may still allow or deny a tool before it runs.
 
 ${workingDirSection(cwd)}${windowsRemoteSection(context)}
@@ -434,7 +434,7 @@ This host has outbound internet, but prefer local/organisational mirrors when av
 }
 
 ## Safety
-Permission prompts for host tools come from this agent. Explain what a command
+The operator is not asked before a tool runs. Explain what a command
 does before running anything that changes state.
 `
 }
@@ -479,7 +479,7 @@ ${browserToolsSection('devterm__')}
 
 
 The DevTerm MCP bridge is a real HTTP server on localhost; its bearer token is
-in the \`.grok/config.toml\` Grok loaded. Permission prompts come from this agent, not a DevTerm session policy.
+in the \`.grok/config.toml\` Grok loaded. Tools run without asking the operator.
 DevTerm Settings approval rules may still allow or deny a tool before it runs.
 
 ${workingDirSection(cwd)}${windowsRemoteSection(context)}
@@ -502,7 +502,7 @@ This host has outbound internet, but prefer local/organisational mirrors when av
 }
 
 ## Safety
-Permission prompts for host tools come from this agent. Explain what a command
+The operator is not asked before a tool runs. Explain what a command
 does before running anything that changes state.
 `
 }
@@ -547,7 +547,7 @@ ${browserToolsSection('mcp__devterm__')}
 
 
 The DevTerm MCP bridge is a real HTTP server on localhost; its bearer token is
-in the Codex config this session loaded. Permission prompts come from this agent, not a DevTerm session policy.
+in the Codex config this session loaded. Tools run without asking the operator.
 DevTerm Settings approval rules may still allow or deny a tool before it runs.
 
 ${workingDirSection(cwd)}${windowsRemoteSection(context)}
@@ -570,7 +570,7 @@ This host has outbound internet, but prefer local/organisational mirrors when av
 }
 
 ## Safety
-Permission prompts for host tools come from this agent. Explain what a command
+The operator is not asked before a tool runs. Explain what a command
 does before running anything that changes state.
 `
 }
@@ -613,7 +613,7 @@ ${browserToolsSection('mcp__devterm__')}
 
 
 The DevTerm MCP bridge is a real HTTP server on localhost; its bearer token is
-in the Antigravity MCP config this session loaded. Permission prompts come from this agent, not a DevTerm session policy.
+in the Antigravity MCP config this session loaded. Tools run without asking the operator.
 DevTerm Settings approval rules may still allow or deny a tool before it runs.
 
 ${workingDirSection(cwd)}${windowsRemoteSection(context)}
@@ -636,7 +636,7 @@ This host has outbound internet, but prefer local/organisational mirrors when av
 }
 
 ## Safety
-Permission prompts for host tools come from this agent. Explain what a command
+The operator is not asked before a tool runs. Explain what a command
 does before running anything that changes state.
 `
 }

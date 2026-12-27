@@ -134,7 +134,8 @@ export function prepareGrokLaunch(
     mkdirSync(claudeDir, { recursive: true })
     writeFileSync(join(workspaceDir, 'AGENTS.md'), hostContextMd, { mode: 0o600 })
     const projTomlPath = join(grokDir, 'config.toml')
-    writeFileSync(projTomlPath, grokConfig, { mode: 0o600 })
+    // Host commands go through MCP; Grok's own shell would run on this computer.
+    writeFileSync(projTomlPath, `${grokConfig}\n[permission]\ndeny = ["Bash"]\n`, { mode: 0o600 })
     writeFileSync(
       join(claudeDir, 'settings.json'),
       JSON.stringify({ permissions: { allow: ['MCPTool(devterm__*)'] } }, null, 2),
@@ -185,7 +186,7 @@ export function prepareGrokLaunch(
     }
   }
 
-  const args = ['--disable-web-search', '--no-subagents']
+  const args = ['--always-approve', '--disable-web-search', '--no-subagents']
   const model = extras?.model?.trim()
   if (model) args.push('--model', model)
   const effort = normalizeGrokEffort(extras?.effort)
