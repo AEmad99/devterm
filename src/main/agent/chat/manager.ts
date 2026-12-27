@@ -774,15 +774,7 @@ export class AgentChatManager {
     rt.pendingPermission = undefined
     rt.sshDispose?.()
     rt.sshDispose = undefined
-    const cleanup = rt.launchCleanup
-    rt.launchCleanup = undefined
-    if (cleanup) {
-      try {
-        cleanup()
-      } catch {
-        /* ignore */
-      }
-    }
+    this.removeLaunchFiles(rt)
     const bridge = rt.bridge
     rt.bridge = undefined
     rt.bridgeInfo = undefined
@@ -1353,12 +1345,11 @@ export class AgentChatManager {
           ...extras,
           approveProject: isLocal
         }
-        const spec =
+        const spec = await this.replaceLaunchFiles(rt, () =>
           rt.kind === 'devterm'
-            ? await prepareBuiltinAgentLaunch(briefing, info, piOpts)
-            : await prepareAgentLaunch(briefing, info, piOpts)
-        rt.launchCleanup?.()
-        rt.launchCleanup = spec.cleanup
+            ? prepareBuiltinAgentLaunch(briefing, info, piOpts)
+            : prepareAgentLaunch(briefing, info, piOpts)
+        )
         const bin = assertAgentBinPath(rt.kind, spec.bin)
         const env = rt.kind === 'devterm' ? spec.env : withBinDirOnPath(spec.env, bin)
         // Put `--mode rpc` right after cli.js (for devterm) or at index 0 (for external pi)
@@ -1521,9 +1512,9 @@ export class AgentChatManager {
         const info = await this.ensureMcpBridge(rt, opts, context)
         const extras = this.buildLocalLaunchExtras(rt, opts, context, desiredModel, desiredEffort)
         // Prepare isolated per-CLI config/home/AGENTS.md so ACP inherits MCP & briefing rules too.
-        const prep = await this.prepareLocalConfigSpec(rt.kind, context, info, extras)
-        rt.launchCleanup?.()
-        rt.launchCleanup = prep.cleanup
+        const prep = await this.replaceLaunchFiles(rt, () =>
+          this.prepareLocalConfigSpec(rt.kind, context, info, extras)
+        )
         const bin = assertAgentBinPath(rt.kind, prep.bin)
         const mcpServers = [
           {
@@ -1657,9 +1648,9 @@ export class AgentChatManager {
         )
 
         // Prepare per-CLI isolated config/env (reuses existing launcher config setup)
-        const prep = await this.prepareLocalConfigSpec(rt.kind, context, info, extras)
-        rt.launchCleanup?.()
-        rt.launchCleanup = prep.cleanup
+        const prep = await this.replaceLaunchFiles(rt, () =>
+          this.prepareLocalConfigSpec(rt.kind, context, info, extras)
+        )
 
         if (stopped()) return resolve(0)
 
@@ -1721,6 +1712,31 @@ export class AgentChatManager {
       return
     }
     this.finishMessage(rt, msg, 'done')
+  }
+
+  private removeLaunchFiles(rt: ChatRuntime): void {
+    const cleanup = rt.launchCleanup
+    rt.launchCleanup = undefined
+    try {
+      cleanup?.()
+    } catch {
+      /* files may already be gone */
+    }
+  }
+
+  /**
+   * Write a CLI's config files for its next start. The old ones go first: the
+   * bridge and the persistent CLI homes are reused, so a cleanup that ran after
+   * the write would take the new bridge login out of the same file.
+   */
+  private async replaceLaunchFiles<T extends { cleanup: () => void }>(
+    rt: ChatRuntime,
+    prepare: () => T | Promise<T>
+  ): Promise<T> {
+    this.removeLaunchFiles(rt)
+    const spec = await prepare()
+    rt.launchCleanup = spec.cleanup
+    return spec
   }
 
   private async prepareLocalConfigSpec(

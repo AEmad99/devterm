@@ -3,6 +3,12 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## Unreleased
+
+### Fixed
+
+- **Codex chat no longer fails with "HTTP 401: unauthorized" after the first message.** DevTerm removed its own bridge login from the agent's config just after writing it. The same mistake could leave Kimi, Cursor and Antigravity chats without DevTerm's tools when they run without ACP.
+
 ## 1.13.0 — 2026-12-27
 
 ### Added
