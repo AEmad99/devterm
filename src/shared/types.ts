@@ -418,6 +418,21 @@ export interface AgentChatMention {
   inline?: boolean
 }
 
+/** Limit after the renderer has scaled the image down. Base64 keeps it under 5 MB. */
+export const MAX_CHAT_IMAGE_BYTES = 3.5 * 1024 * 1024
+export const MAX_CHAT_IMAGES = 8
+
+/** An image attached to a chat message. The file itself stays in userData. */
+export interface AgentChatImage {
+  /** Id returned by `agentChat.saveImage`. */
+  id: string
+  name: string
+  width: number
+  height: number
+  /** Small preview as a data URL. */
+  thumb: string
+}
+
 export type AgentChatToolStatus = 'running' | 'completed' | 'error'
 
 export type AgentChatPart =
@@ -442,6 +457,7 @@ export interface AgentChatMessage {
   kind?: AgentKind
   model?: string
   mentions?: AgentChatMention[]
+  images?: AgentChatImage[]
   parts: AgentChatPart[]
   status?: 'streaming' | 'done' | 'aborted' | 'error'
 }
@@ -518,6 +534,7 @@ export interface AgentChatSendOpts {
   cwd?: string
   prompt: string
   mentions?: AgentChatMention[]
+  images?: AgentChatImage[]
   preferences?: AgentPreferences
   model?: string
   effort?: AgentEffort
@@ -1143,6 +1160,8 @@ export const IPC = {
   agentChatSetModel: 'agent-chat:set-model',
   agentChatSetEffort: 'agent-chat:set-effort',
   agentChatCompact: 'agent-chat:compact',
+  agentChatSaveImage: 'agent-chat:save-image',
+  agentChatReadImage: 'agent-chat:read-image',
 
   // Local-only process telemetry (no analytics or network reporting).
   performanceSnapshot: 'performance:snapshot',
@@ -1541,6 +1560,12 @@ export interface DevTermApi {
     setModel(sessionId: string, model: string, kind?: AgentKind): Promise<AgentChatState | null>
     setEffort(sessionId: string, effort: string, kind?: AgentKind): Promise<AgentChatState | null>
     compact(sessionId: string): Promise<{ ok: boolean; error?: string }>
+    /** Store an image for a message and return its id. */
+    saveImage(data: Uint8Array): Promise<string>
+    /** Full-size image as a data URL, or null when it has been removed. */
+    readImage(id: string): Promise<string | null>
+    /** Local path of a file dropped from the OS, or '' when it has none. */
+    pathForFile(file: File): string
   }
   performance: {
     snapshot(): Promise<PerformanceSnapshot>

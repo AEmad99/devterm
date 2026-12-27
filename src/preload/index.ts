@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   IPC,
   type DevTermApi,
@@ -230,7 +230,12 @@ const api: DevTermApi = {
     setEffort: (sessionId: string, effort: string, kind?: AgentKind): Promise<AgentChatState | null> =>
       ipcRenderer.invoke(IPC.agentChatSetEffort, sessionId, effort, kind),
     compact: (sessionId: string): Promise<{ ok: boolean; error?: string }> =>
-      ipcRenderer.invoke(IPC.agentChatCompact, sessionId)
+      ipcRenderer.invoke(IPC.agentChatCompact, sessionId),
+    saveImage: (data: Uint8Array): Promise<string> =>
+      ipcRenderer.invoke(IPC.agentChatSaveImage, data),
+    readImage: (id: string): Promise<string | null> =>
+      ipcRenderer.invoke(IPC.agentChatReadImage, id),
+    pathForFile: (file: File): string => webUtils.getPathForFile(file)
   },
   performance: {
     snapshot: () => ipcRenderer.invoke(IPC.performanceSnapshot)

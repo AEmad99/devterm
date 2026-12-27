@@ -350,6 +350,7 @@ export class AcpClient {
   private toolMeta = new Map<string, { name: string; summary?: string }>()
   private modelConfigId?: string
   private effortConfigId?: string
+  private acceptsImages = false
 
   constructor(private cb: AcpCallbacks) {
     this.splitter = createLineSplitter((line) => this.handleLine(line))
@@ -357,6 +358,11 @@ export class AcpClient {
 
   get alive(): boolean {
     return !this.closed && this.proc !== null
+  }
+
+  /** Whether the agent takes image blocks in a prompt. */
+  get supportsImages(): boolean {
+    return this.acceptsImages
   }
 
   get acpSessionId(): string | null {
@@ -410,6 +416,9 @@ export class AcpClient {
         12_000
       )
     )
+
+    this.acceptsImages =
+      asObj(asObj(initRes?.agentCapabilities)?.promptCapabilities)?.image === true
 
     const authMethodIds: string[] = Array.isArray(initRes?.authMethods)
       ? initRes.authMethods.map((m) => asStr(asObj(m)?.id)?.trim() || '').filter(Boolean)
@@ -538,14 +547,20 @@ export class AcpClient {
     }
   }
 
-  async prompt(text: string): Promise<{ stopReason?: string }> {
+  async prompt(
+    text: string,
+    images: ReadonlyArray<{ data: string; mimeType: string }> = []
+  ): Promise<{ stopReason?: string }> {
     if (!this.sessionId) throw new Error('ACP session not initialized')
     const res = asObj(
       await this.request(
         'session/prompt',
         {
           sessionId: this.sessionId,
-          prompt: [{ type: 'text', text }]
+          prompt: [
+            { type: 'text', text },
+            ...images.map(({ data, mimeType }) => ({ type: 'image', data, mimeType }))
+          ]
         },
         // Turns can run for several minutes during builds/tests.
         30 * 60 * 1000
@@ -557,6 +572,10 @@ export class AcpClient {
   cancel(): void {
     if (!this.alive || !this.sessionId) return
     try {
+      // The agent waits on open approvals, so close them or it never stops.
+      for (const requestId of [...this.permissionWaiters.keys()]) {
+        this.respondPermission(requestId, null)
+      }
       this.sendRaw({
         jsonrpc: '2.0',
         method: 'session/cancel',

@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
   type ReactNode
@@ -17,7 +18,10 @@ import {
   FileCode2,
   Folder,
   History,
+  ImagePlus,
   Laptop,
+  Maximize2,
+  Minimize2,
   Paperclip,
   Pencil,
   Plus,
@@ -27,9 +31,11 @@ import {
   SquarePen,
   X
 } from 'lucide-react'
+import { MAX_CHAT_IMAGES } from '@shared/types'
 import type {
   AgentChatCatalog,
   AgentChatEvent,
+  AgentChatImage,
   AgentChatMention,
   AgentChatMessage,
   AgentChatModelOption,
@@ -54,6 +60,7 @@ import { toast } from '../../store/toasts'
 import { agentKindLabel } from '../../lib/agent-ui'
 import { openAgentHistory } from '../../lib/agent-history-ui'
 import { applyChatEventBatch, splitMentions } from '../../lib/chat-timeline'
+import { attachChatImage, CHAT_IMAGE_ACCEPT, partitionImageFiles } from '../../lib/chat-images'
 import {
   extractInlineMentions,
   findActiveAtTrigger,
@@ -70,6 +77,7 @@ import {
 } from '../../lib/chat-commands'
 import { useDismiss } from '../../lib/use-dismiss'
 import { ChatComposerMenu, type ComposerMenuItem } from './ChatComposerMenu'
+import { ChatImages } from './ChatImages'
 import { ChatModelPicker } from './ChatModelPicker'
 import { ChatMessageItem, PermissionCard } from './ChatTimeline'
 
@@ -77,6 +85,9 @@ interface QueuedPrompt {
   id: number
   text: string
   mentions: AgentChatMention[]
+  images: AgentChatImage[]
+  /** Sent by interrupting the current reply, so it goes out even after a stop. */
+  urgent?: boolean
   /** Sending failed once, so wait for the operator instead of retrying. */
   failed?: boolean
 }
@@ -84,6 +95,7 @@ interface QueuedPrompt {
 interface ComposerDraft {
   text: string
   mentions: AgentChatMention[]
+  images: AgentChatImage[]
   queue: QueuedPrompt[]
 }
 
@@ -93,6 +105,8 @@ let nextQueueId = 1
 
 /** Handled by the composer itself, so they work even while a reply is streaming. */
 const INSTANT_COMMANDS = new Set(['model', 'effort', 'cli', 'history', 'help', 'mention'])
+/** Commands that send nothing to the agent, so attached images stay in the composer. */
+const KEEPS_IMAGES = new Set([...INSTANT_COMMANDS, 'clear', 'compact'])
 
 function formatShortCwd(cwd: string | undefined): string {
   if (!cwd) return 'workspace'
@@ -259,6 +273,11 @@ export default function AgentChatPane({
   const [mentions, setMentions] = useState<AgentChatMention[]>(
     () => savedDrafts.get(sessionId)?.mentions ?? []
   )
+  const [images, setImages] = useState<AgentChatImage[]>(
+    () => savedDrafts.get(sessionId)?.images ?? []
+  )
+  const [pendingImages, setPendingImages] = useState(0)
+  const [expanded, setExpanded] = useState(false)
   const [queue, setQueue] = useState<QueuedPrompt[]>(() => savedDrafts.get(sessionId)?.queue ?? [])
   const [flushing, setFlushing] = useState(false)
   const [inlineFiles, setInlineFiles] = useState(false)
@@ -278,6 +297,8 @@ export default function AgentChatPane({
   const menuId = useId()
   const listRef = useRef<HTMLDivElement>(null)
   const stickToBottomRef = useRef(true)
+  const paneRef = useRef<HTMLDivElement>(null)
+  const imageInputRef = useRef<HTMLInputElement>(null)
   const composerRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const mirrorRef = useRef<HTMLDivElement>(null)
@@ -287,12 +308,12 @@ export default function AgentChatPane({
   const rafRef = useRef<number | null>(null)
 
   useEffect(() => {
-    if (draft || mentions.length > 0 || queue.length > 0) {
-      savedDrafts.set(sessionId, { text: draft, mentions, queue })
+    if (draft || mentions.length > 0 || images.length > 0 || queue.length > 0) {
+      savedDrafts.set(sessionId, { text: draft, mentions, images, queue })
     } else {
       savedDrafts.delete(sessionId)
     }
-  }, [sessionId, draft, mentions, queue])
+  }, [sessionId, draft, mentions, images, queue])
 
   // Commands come from a quick file scan and models from slower CLI probes, so
   // each is applied as soon as it answers. Built-in commands never wait.
@@ -835,9 +856,77 @@ export default function AgentChatPane({
 
   const running = Boolean(chatState?.running)
 
+  const stopReply = useCallback(() => {
+    void window.devterm.agentChat.abort(sessionId).catch((err: unknown) => {
+      toast(err instanceof Error ? err.message : 'Could not stop the agent', 'err')
+    })
+  }, [sessionId])
+
+  // Escape stops the reply from anywhere in this pane, not only the text box.
+  // Clicking plain text focuses nothing, so remember where the last click was.
+  const menuOpenRef = useRef(menuOpen)
+  menuOpenRef.current = menuOpen
+  const lastUsedRef = useRef(false)
+  useEffect(() => {
+    const track = (e: Event) => {
+      lastUsedRef.current = Boolean(paneRef.current?.contains(e.target as Node))
+    }
+    document.addEventListener('pointerdown', track, true)
+    document.addEventListener('focusin', track, true)
+    return () => {
+      document.removeEventListener('pointerdown', track, true)
+      document.removeEventListener('focusin', track, true)
+    }
+  }, [])
+  useEffect(() => {
+    if (!active || !running) return
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.repeat || e.isComposing) return
+      const pane = paneRef.current
+      const inPane =
+        pane?.contains(e.target as Node) || (e.target === document.body && lastUsedRef.current)
+      if (!pane || !inPane) return
+      // An open menu takes the first Escape.
+      if (menuOpenRef.current || pane.querySelector('[aria-haspopup][aria-expanded="true"]')) return
+      e.preventDefault()
+      e.stopPropagation()
+      stopReply()
+    }
+    // Capture, so it runs before the app uses Escape to leave focus or zen mode.
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [active, running, stopReply])
+
+  const addImages = useCallback(
+    async (files: File[]) => {
+      if (hostClosed || files.length === 0) return
+      const room = Math.max(0, MAX_CHAT_IMAGES - images.length - pendingImages)
+      if (files.length > room) toast(`A message can have up to ${MAX_CHAT_IMAGES} images`, 'err')
+      const batch = files.slice(0, room)
+      setPendingImages((n) => n + batch.length)
+      textareaRef.current?.focus()
+      // One at a time: decoding several large screenshots at once uses a lot of memory.
+      for (const file of batch) {
+        try {
+          const image = await attachChatImage(file)
+          setImages((prev) => [...prev, image])
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Could not attach the image', 'err')
+        } finally {
+          setPendingImages((n) => n - 1)
+        }
+      }
+    },
+    [hostClosed, images.length, pendingImages]
+  )
+
   /** Run or send one prompt now. Returns false when it could not be sent. */
   const dispatch = useCallback(
-    async (text: string, attached: AgentChatMention[]): Promise<boolean> => {
+    async (
+      text: string,
+      attached: AgentChatMention[],
+      attachedImages: AgentChatImage[]
+    ): Promise<boolean> => {
       const command = parseSubmittedSlashCommand(text)
       if (command && (await runClientSlash(command.name, command.args))) return true
 
@@ -856,6 +945,7 @@ export default function AgentChatPane({
           cwd,
           prompt: text,
           mentions: combined,
+          images: attachedImages,
           preferences: prefs,
           model: selectedModel || undefined,
           effort: toStandardEffort(selectedEffort),
@@ -887,36 +977,63 @@ export default function AgentChatPane({
   )
 
   const handleSend = useCallback(
-    async (override?: string) => {
+    async (override?: string, interrupt = false) => {
       const text = (override ?? draft).trim()
-      if (!text || hostClosed) return
+      const command = parseSubmittedSlashCommand(text)
+      const keepImages = Boolean(command && KEEPS_IMAGES.has(command.name))
+      const attachedImages = keepImages ? [] : images
+      if ((!text && attachedImages.length === 0) || hostClosed) return
+      if (pendingImages > 0 && !keepImages) return
       const attached = mentions
-      setPromptHistory((prev) => [text, ...prev.filter((p) => p !== text)].slice(0, 40))
+      if (text) setPromptHistory((prev) => [text, ...prev.filter((p) => p !== text)].slice(0, 40))
       setHistoryCursor(-1)
       setDraft('')
       setMentions([])
+      if (!keepImages) setImages([])
+      setExpanded(false)
       closeMenu()
       setModelPickerOpen(false)
+      // The send button may be about to disable itself and drop focus.
+      textareaRef.current?.focus()
 
-      const command = parseSubmittedSlashCommand(text)
       if ((running || flushing) && !(command && INSTANT_COMMANDS.has(command.name))) {
-        setQueue((prev) => [...prev, { id: nextQueueId++, text, mentions: attached }])
+        const item: QueuedPrompt = {
+          id: nextQueueId++,
+          text,
+          mentions: attached,
+          images: attachedImages,
+          urgent: interrupt
+        }
+        setQueue((prev) => (interrupt ? [item, ...prev] : [...prev, item]))
+        if (interrupt) stopReply()
         return
       }
-      if (!(await dispatch(text, attached))) {
+      if (!(await dispatch(text, attached, attachedImages))) {
         // Give the text back unless something new was typed meanwhile.
         setDraft((cur) => cur || text)
         setMentions((cur) => (cur.length > 0 ? cur : attached))
+        setImages((cur) => (cur.length > 0 || keepImages ? cur : attachedImages))
       }
     },
-    [draft, hostClosed, mentions, closeMenu, running, flushing, dispatch]
+    [
+      draft,
+      hostClosed,
+      mentions,
+      images,
+      pendingImages,
+      closeMenu,
+      running,
+      flushing,
+      dispatch,
+      stopReply
+    ]
   )
 
   const sendQueued = useCallback(
     async (item: QueuedPrompt) => {
       setFlushing(true)
       setQueue((prev) => prev.filter((q) => q.id !== item.id))
-      const ok = await dispatch(item.text, item.mentions)
+      const ok = await dispatch(item.text, item.mentions, item.images)
       if (!ok) setQueue((prev) => [{ ...item, failed: true }, ...prev])
       setFlushing(false)
     },
@@ -929,7 +1046,7 @@ export default function AgentChatPane({
   useEffect(() => {
     const next = queue[0]
     if (!next || next.failed || running || flushing || hostClosed) return
-    if (lastStatus === 'aborted' || lastStatus === 'error') return
+    if (!next.urgent && (lastStatus === 'aborted' || lastStatus === 'error')) return
     void sendQueued(next)
   }, [queue, running, flushing, hostClosed, lastStatus, sendQueued])
 
@@ -988,7 +1105,7 @@ export default function AgentChatPane({
 
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
-      void handleSend()
+      void handleSend(undefined, e.ctrlKey || e.metaKey)
       return
     }
 
@@ -1008,9 +1125,45 @@ export default function AgentChatPane({
     }
   }
 
+  const handlePaste = (e: ClipboardEvent<HTMLDivElement>) => {
+    // Office apps add a picture of copied text; the text is what was meant.
+    if (e.clipboardData.getData('text/plain').trim()) return
+    const { images: pasted } = partitionImageFiles(e.clipboardData.files)
+    if (pasted.length === 0) return
+    e.preventDefault()
+    void addImages(pasted)
+  }
+
+  const attachFiles = (files: File[]) => {
+    const { images: dropped, others } = partitionImageFiles(files)
+    void addImages(dropped)
+    if (others.length === 0) return
+    if (!isLocal) {
+      toast(
+        'Only images can be dropped here from this computer. Use @ for files on the host.',
+        'err'
+      )
+      return
+    }
+    const paths = others.map((f) => window.devterm.agentChat.pathForFile(f)).filter(Boolean)
+    if (paths.length === 0) return
+    setMentions((prev) => [
+      ...prev,
+      ...paths.filter((p) => !prev.some((m) => m.path === p)).map((path) => ({ path }))
+    ])
+    const sep = draft.length > 0 && !/\s$/.test(draft) ? ' ' : ''
+    const next = `${draft}${sep}${paths.map((p) => `@${p}`).join(' ')} `
+    placeDraft(next, next.length)
+  }
+
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault()
     setDragOver(false)
+    if (hostClosed) return
+    if (e.dataTransfer.files.length > 0) {
+      attachFiles([...e.dataTransfer.files])
+      return
+    }
     const raw =
       e.dataTransfer.getData('application/x-devterm-path') || e.dataTransfer.getData('text/plain')
     const cleaned = raw.trim().replace(/^@/, '')
@@ -1020,9 +1173,11 @@ export default function AgentChatPane({
   const label = agentKindLabel(selectedKind)
   const folder = formatShortCwd(indexedCwd || cwd)
   const firstPrompt = allMessages.find((m) => m.role === 'user')?.parts[0]
-  const title = firstPrompt?.type === 'text' ? firstPrompt.text.trim().split('\n')[0] : 'New chat'
+  const title =
+    firstPrompt?.type === 'text' ? firstPrompt.text.trim().split('\n')[0] || 'Image' : 'New chat'
   const isEmpty = allMessages.length === 0
-  const canSend = Boolean(draft.trim()) && !hostClosed
+  const hasContent = Boolean(draft.trim()) || images.length > 0
+  const canSend = hasContent && pendingImages === 0 && !hostClosed
   const segments = splitMentions(
     draft,
     mentions.map((m) => m.path)
@@ -1030,6 +1185,7 @@ export default function AgentChatPane({
 
   return (
     <div
+      ref={paneRef}
       className={`agent-pane agent-chat-pane${active ? '' : ' is-inactive'}`}
       onDragOver={(e) => {
         e.preventDefault()
@@ -1039,6 +1195,7 @@ export default function AgentChatPane({
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false)
       }}
       onDrop={handleDrop}
+      onPaste={handlePaste}
     >
       <header className="agent-chat-header">
         <div className="agent-chat-title">
@@ -1150,7 +1307,13 @@ export default function AgentChatPane({
             <ul className="agent-chat-queue" aria-label="Queued messages">
               {queue.map((item) => (
                 <li key={item.id}>
-                  <span title={item.text}>{item.text}</span>
+                  {item.images.length > 0 && (
+                    <img className="agent-chat-queue-thumb" src={item.images[0].thumb} alt="" />
+                  )}
+                  <span title={item.text}>
+                    {item.text ||
+                      (item.images.length === 1 ? 'Image' : `${item.images.length} images`)}
+                  </span>
                   {!running && !flushing && (
                     <button
                       type="button"
@@ -1166,10 +1329,11 @@ export default function AgentChatPane({
                     className="agent-chat-icon-btn"
                     title="Edit"
                     aria-label="Edit queued message"
-                    disabled={Boolean(draft.trim())}
+                    disabled={hasContent || pendingImages > 0}
                     onClick={() => {
                       setQueue((prev) => prev.filter((q) => q.id !== item.id))
                       setMentions(item.mentions)
+                      setImages(item.images)
                       placeDraft(item.text, item.text.length)
                     }}
                   >
@@ -1211,7 +1375,15 @@ export default function AgentChatPane({
               />
             )}
 
-            <div className="agent-chat-composer-card">
+            <div className={`agent-chat-composer-card${expanded ? ' is-expanded' : ''}`}>
+              <ChatImages
+                images={images}
+                pending={pendingImages}
+                onRemove={(id) => {
+                  setImages((prev) => prev.filter((i) => i.id !== id))
+                  textareaRef.current?.focus()
+                }}
+              />
               <div className="agent-chat-editor">
                 {/* Paints chips behind the transparent textarea; same text, same wrapping. */}
                 <div ref={mirrorRef} className="agent-chat-mirror" aria-hidden="true">
@@ -1231,7 +1403,9 @@ export default function AgentChatPane({
                     menuOpen && menuItems.length > 0 ? `${menuId}-${menuIndex}` : undefined
                   }
                   placeholder={
-                    hostClosed ? 'Host disconnected' : 'Ask anything. @ files, / commands'
+                    hostClosed
+                      ? 'Host disconnected'
+                      : 'Ask anything. Paste images, @ files, / commands'
                   }
                   value={draft}
                   onChange={(e) => handleDraftChange(e.target.value, e.target.selectionStart)}
@@ -1244,32 +1418,70 @@ export default function AgentChatPane({
               </div>
 
               <div className="agent-chat-controls">
-                <PopoverMenu
-                  label="Add to message"
-                  title="Add files or commands"
-                  className="agent-chat-icon-btn"
-                  align="start"
-                  disabled={hostClosed}
-                  trigger={<Plus size={17} />}
-                >
-                  <MenuItem
-                    icon={<AtSign size={15} />}
-                    label="Mention a file or folder"
-                    onSelect={() => openPicker('@')}
+                <div className="agent-chat-controls-start">
+                  <PopoverMenu
+                    label="Add to message"
+                    title="Add files or commands"
+                    className="agent-chat-icon-btn"
+                    align="start"
+                    disabled={hostClosed}
+                    trigger={<Plus size={17} />}
+                  >
+                    <MenuItem
+                      icon={<AtSign size={15} />}
+                      label="Mention a file or folder"
+                      onSelect={() => openPicker('@')}
+                    />
+                    <MenuItem
+                      icon={<Slash size={15} />}
+                      label="Use a command"
+                      onSelect={() => openPicker('/')}
+                    />
+                    <MenuItem
+                      icon={<Paperclip size={15} />}
+                      label="Include file contents"
+                      description="Paste mentioned files into the prompt"
+                      checked={inlineFiles}
+                      onSelect={() => setInlineFiles((v) => !v)}
+                    />
+                  </PopoverMenu>
+                  <button
+                    type="button"
+                    className="agent-chat-icon-btn"
+                    title="Attach images (or paste a screenshot)"
+                    aria-label="Attach images"
+                    disabled={hostClosed}
+                    onClick={() => imageInputRef.current?.click()}
+                  >
+                    <ImagePlus size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    className="agent-chat-icon-btn"
+                    title={expanded ? 'Smaller text box' : 'Larger text box'}
+                    aria-label="Larger text box"
+                    aria-pressed={expanded}
+                    disabled={hostClosed}
+                    onClick={() => {
+                      setExpanded((v) => !v)
+                      textareaRef.current?.focus()
+                    }}
+                  >
+                    {expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                  </button>
+                  <input
+                    ref={imageInputRef}
+                    type="file"
+                    accept={CHAT_IMAGE_ACCEPT}
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      void addImages([...(e.target.files ?? [])])
+                      // Lets the same file be picked again after removing it.
+                      e.target.value = ''
+                    }}
                   />
-                  <MenuItem
-                    icon={<Slash size={15} />}
-                    label="Use a command"
-                    onSelect={() => openPicker('/')}
-                  />
-                  <MenuItem
-                    icon={<Paperclip size={15} />}
-                    label="Include file contents"
-                    description="Paste mentioned files into the prompt"
-                    checked={inlineFiles}
-                    onSelect={() => setInlineFiles((v) => !v)}
-                  />
-                </PopoverMenu>
+                </div>
 
                 <div className="agent-chat-controls-end">
                   <ChatModelPicker
@@ -1288,24 +1500,29 @@ export default function AgentChatPane({
                     refreshingModels={refreshingCatalog}
                     disabled={hostClosed}
                   />
-                  {running && !canSend ? (
+                  {running && (
                     <button
                       type="button"
                       className="agent-chat-send is-stop"
-                      title="Stop"
+                      title="Stop (Esc)"
                       aria-label="Stop"
-                      onClick={() => void window.devterm.agentChat.abort(sessionId)}
+                      onClick={stopReply}
                     >
                       <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
                         <rect x="2" y="2" width="8" height="8" rx="1.5" fill="currentColor" />
                       </svg>
                     </button>
-                  ) : (
+                  )}
+                  {(!running || hasContent) && (
                     <button
                       type="button"
                       className="agent-chat-send"
                       disabled={!canSend}
-                      title={running ? 'Queue message (Enter)' : 'Send (Enter)'}
+                      title={
+                        running
+                          ? 'Queue message (Enter). Ctrl+Enter stops the reply and sends now.'
+                          : 'Send (Enter)'
+                      }
                       aria-label={running ? 'Queue message' : 'Send message'}
                       onClick={() => void handleSend()}
                     >
@@ -1381,8 +1598,10 @@ export default function AgentChatPane({
               )}
               <span>{folder}</span>
             </button>
-            <span className="agent-chat-strip-count">
-              {totalIndexed > 0 && `${totalIndexed.toLocaleString()} files`}
+            <span className={`agent-chat-strip-count${running ? ' is-hint' : ''}`}>
+              {running
+                ? 'Esc to stop'
+                : totalIndexed > 0 && `${totalIndexed.toLocaleString()} files`}
             </span>
           </div>
         </div>
@@ -1390,7 +1609,7 @@ export default function AgentChatPane({
 
       {dragOver && (
         <div className="agent-chat-dropzone">
-          <span>Drop files to attach</span>
+          <span>{isLocal ? 'Drop images or files to attach' : 'Drop images to attach'}</span>
         </div>
       )}
     </div>

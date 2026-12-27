@@ -900,6 +900,113 @@
   padding: 2px 8px 8px;
 }
 
+.agent-chat-controls-start {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+}
+
+.agent-chat-composer-card.is-expanded :is(.agent-chat-textarea, .agent-chat-mirror) {
+  min-height: 45vh;
+  max-height: 45vh;
+}
+
+/* Attached images */
+.agent-chat-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-chat-images li {
+  position: relative;
+}
+
+.agent-chat-composer-card > .agent-chat-images {
+  max-height: 156px;
+  padding: 12px 14px 0;
+  overflow-y: auto;
+}
+
+.agent-chat-user > .agent-chat-images {
+  justify-content: flex-end;
+  max-width: 80%;
+  margin-bottom: 6px;
+}
+
+.agent-chat-thumb {
+  display: block;
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--chat-line);
+  border-radius: 10px;
+  background: var(--chat-raised);
+}
+
+.agent-chat-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.agent-chat-user .agent-chat-thumb {
+  width: auto;
+  height: auto;
+}
+
+.agent-chat-user .agent-chat-thumb img {
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 180px;
+}
+
+.agent-chat-thumb.is-pending {
+  opacity: 0.6;
+}
+
+.agent-chat-thumb-x {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--chat-line);
+  border-radius: 999px;
+  background: var(--chat-pop);
+}
+
+.agent-chat-thumb-x:hover {
+  background: color-mix(in srgb, var(--fg) 18%, var(--chat-solid));
+}
+
+.agent-chat-queue-thumb {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin-right: 6px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+
+.agent-chat-viewer img {
+  display: block;
+  max-width: 100%;
+  max-height: 72vh;
+  margin: 0 auto;
+}
+
 .agent-chat-controls-end {
   display: flex;
   align-items: center;
@@ -1343,7 +1450,7 @@
 @container (max-width: 520px) {
   .agent-chat-crumb,
   .agent-chat-crumb-sep,
-  .agent-chat-strip-count {
+  .agent-chat-strip-count:not(.is-hint) {
     display: none;
   }
 

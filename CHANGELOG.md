@@ -3,6 +3,19 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## Unreleased
+
+### Added
+
+- **Images in agent chat.** Paste a screenshot, drop image files, or use the new image button. Thumbnails appear in the message box, can be removed, and open full size. Large images are scaled down automatically. When an agent runs on an SSH host and needs a file, DevTerm copies the image to `~/.devterm-chat-images` there.
+- A larger text box toggle, and Ctrl+Enter to stop the current reply and send your message right away. Local sessions also accept other files dropped from the desktop.
+
+### Fixed
+
+- **Escape stops the reply**, wherever you last clicked in the chat pane. An open menu closes first.
+- The Stop button stays available while you type a follow-up.
+- Stopping while an agent is still starting no longer lets the turn run on unseen, and stopping closes any approval the agent was waiting for.
+
 ## 1.12.0 — 2026-12-26
 
 ### Changed

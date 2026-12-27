@@ -1,9 +1,11 @@
 import { randomUUID } from 'crypto'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
+import { MAX_CHAT_IMAGES } from '@shared/types'
 import type {
   AgentChatCatalog,
   AgentChatEvent,
+  AgentChatImage,
   AgentChatMention,
   AgentChatMessage,
   AgentChatModelOption,
@@ -19,6 +21,16 @@ import type {
   HostContext
 } from '@shared/types'
 import { McpBridge, type BridgeInfo } from '../../mcp/server'
+import {
+  claudeImageMessage,
+  loadChatImages,
+  promptWithImagePaths,
+  promptWithImages,
+  readChatImage,
+  saveChatImage,
+  uploadChatImages,
+  type LoadedChatImage
+} from './images'
 import { Policy } from '../../mcp/policy'
 import type { ConfirmOutcome } from '../../mcp/tools'
 import { browserControl } from '../../browser/control-instance'
@@ -224,8 +236,12 @@ export function buildStreamJsonSpec(opts: {
   mcpConfigPath?: string
   appendSystemPrompt?: string
   workspaceCwd?: string
+  /** Sent as image blocks on stdin; only Claude takes them this way. */
+  images?: readonly LoadedChatImage[]
+  /** Files on the machine the CLI runs on, for the CLIs with an image flag. */
+  imagePaths?: readonly string[]
 }): StreamJsonLaunchSpec {
-  const { kind, prompt, nativeSessionId, model, effort } = opts
+  const { kind, prompt, nativeSessionId, model, effort, images = [], imagePaths = [] } = opts
   switch (kind) {
     case 'claude': {
       const args = [
@@ -254,23 +270,28 @@ export function buildStreamJsonSpec(opts: {
       if (nativeSessionId) args.push('--resume', nativeSessionId)
       // Pipe prompt on stdin so multi-line prompts, quotes, and leading `-` never
       // hit Windows `.cmd` argument mangling or CLI option parsing.
+      if (images.length > 0) {
+        args.push('--input-format', 'stream-json')
+        return { args, stdinPrompt: claudeImageMessage(prompt, images) }
+      }
       return { args, stdinPrompt: prompt }
     }
 
     case 'codex': {
       const sandbox = opts.isLocalNative ? 'workspace-write' : 'read-only'
       const eff = codexReasoningEffort(effort)
+      const imageArgs = imagePaths.map((p) => `--image=${p}`)
       if (nativeSessionId) {
         const args = ['exec', '--json', '--skip-git-repo-check', '-c', `sandbox_mode=${sandbox}`]
         if (model?.trim()) args.push('-m', model.trim())
         if (eff) args.push('-c', `model_reasoning_effort=${eff}`)
-        args.push('resume', nativeSessionId, '-')
+        args.push(...imageArgs, 'resume', nativeSessionId, '-')
         return { args, stdinPrompt: prompt }
       }
       const args = ['exec', '--json', '--skip-git-repo-check', '--sandbox', sandbox]
       if (model?.trim()) args.push('-m', model.trim())
       if (eff) args.push('-c', `model_reasoning_effort=${eff}`)
-      args.push('-')
+      args.push(...imageArgs, '-')
       return { args, stdinPrompt: prompt }
     }
 
@@ -297,6 +318,7 @@ export function buildStreamJsonSpec(opts: {
       const args = ['run', '--format', 'json']
       if (model?.trim()) args.push('--model', model.trim())
       if (nativeSessionId) args.push('--session', nativeSessionId)
+      for (const p of imagePaths) args.push(`--file=${p}`)
       args.push('--', prompt)
       return { args }
     }
@@ -342,6 +364,9 @@ export function buildStreamJsonSpec(opts: {
   }
 }
 
+/** CLIs whose stream-json mode has a flag for image files. */
+const IMAGE_FLAG_KINDS = new Set<AgentKind>(['codex', 'opencode'])
+
 export class AgentChatManager {
   private runtimes = new Map<string, ChatRuntime>()
   private cwds = new Map<string, string>()
@@ -349,6 +374,27 @@ export class AgentChatManager {
   private selectedEfforts = new Map<string, string>()
 
   constructor(private deps: AgentChatManagerDeps) {}
+
+  private get imageDir(): string {
+    return join(this.deps.dataRoot, 'agent-artifacts', 'chat')
+  }
+
+  saveImage(data: Uint8Array): Promise<string> {
+    return saveChatImage(this.imageDir, data)
+  }
+
+  readImage(id: string): Promise<string | null> {
+    return readChatImage(this.imageDir, id)
+  }
+
+  /** Paths the running CLI can open: on the host when it runs there. */
+  private async imagePaths(rt: ChatRuntime, images: readonly LoadedChatImage[]): Promise<string[]> {
+    if (images.length === 0) return []
+    if (rt.sessionKind === 'remote' && rt.executionMode === 'remote-native') {
+      return uploadChatImages(await this.deps.ssh.getSftp(rt.sessionId), images)
+    }
+    return images.map((i) => i.path)
+  }
 
   setCwd(sessionId: string, cwd: string): void {
     const clean = cwd.trim()
@@ -773,18 +819,23 @@ export class AgentChatManager {
     const mentions: AgentChatMention[] = (opts.mentions ?? []).filter((m) =>
       Boolean(m.path?.trim())
     )
+    const images: AgentChatImage[] = (opts.images ?? []).slice(0, MAX_CHAT_IMAGES)
     const userMsg: AgentChatMessage = {
       id: randomUUID(),
       role: 'user',
       createdAt: Date.now(),
       kind: opts.kind,
       mentions: mentions.length > 0 ? mentions : undefined,
+      images: images.length > 0 ? images : undefined,
       parts: [{ type: 'text', text: rawPrompt }],
       status: 'done'
     }
     rt.messages.push(userMsg)
     this.deps.emitEvent(rt.sessionId, { type: 'message', message: userMsg })
-    this.deps.recordPrompt?.(rt.sessionId, rawPrompt)
+    this.deps.recordPrompt?.(
+      rt.sessionId,
+      [rawPrompt, ...images.map((i) => `[Image: ${i.name}]`)].filter(Boolean).join('\n')
+    )
 
     const effectiveModel =
       opts.model?.trim() ||
@@ -880,7 +931,9 @@ export class AgentChatManager {
     // - Custom command and skill files are run natively where the CLI supports it,
     //   otherwise expanded from the file.
     let formattedPrompt: string
+    let loadedImages: LoadedChatImage[]
     try {
+      loadedImages = await loadChatImages(this.imageDir, images)
       const dispatchPrompt = slashCmd
         ? await this.resolveSlashPrompt(rt, slashCmd, slashArgs, rawPrompt)
         : rawPrompt
@@ -911,7 +964,7 @@ export class AgentChatManager {
     if (rt.activeAssistantId !== assistantMsg.id) return this.snapshot(rt)
 
     // Run the turn asynchronously so IPC returns quickly while deltas stream live.
-    void this.executeTurn(rt, assistantMsg, formattedPrompt, opts)
+    void this.executeTurn(rt, assistantMsg, formattedPrompt, loadedImages, opts)
     return this.snapshot(rt)
   }
 
@@ -1097,6 +1150,7 @@ export class AgentChatManager {
     rt: ChatRuntime,
     msg: AgentChatMessage,
     prompt: string,
+    images: readonly LoadedChatImage[],
     opts: AgentChatSendOpts
   ): Promise<void> {
     const isLocal = opts.sessionKind === 'local'
@@ -1112,12 +1166,12 @@ export class AgentChatManager {
 
     try {
       if (protocol === 'pi-rpc') {
-        await this.runPiRpcTurn(rt, msg, prompt, opts, context)
+        await this.runPiRpcTurn(rt, msg, prompt, images, opts, context)
         return
       }
       if (protocol === 'acp') {
         try {
-          await this.runAcpTurn(rt, msg, prompt, opts, context)
+          await this.runAcpTurn(rt, msg, prompt, images, opts, context)
           return
         } catch (acpErr) {
           // If ACP startup failed before any text streamed (e.g. older CLI without `acp`
@@ -1125,19 +1179,24 @@ export class AgentChatManager {
           const hasOutput = msg.parts.some(
             (p) => (p.type === 'text' && p.text.length > 0) || p.type === 'tool'
           )
-          if (!hasOutput && !rt.abortedTurn && rt.kind !== 'devterm' && rt.kind !== 'pi') {
+          if (
+            !hasOutput &&
+            msg.status === 'streaming' &&
+            rt.kind !== 'devterm' &&
+            rt.kind !== 'pi'
+          ) {
             rt.acp?.close()
             rt.acp = undefined
             rt.acpFallback = true
             rt.protocol = 'stream-json'
             this.emitState(rt)
-            await this.runStreamJsonTurn(rt, msg, prompt, opts, context)
+            await this.runStreamJsonTurn(rt, msg, prompt, images, opts, context)
             return
           }
           throw acpErr
         }
       }
-      await this.runStreamJsonTurn(rt, msg, prompt, opts, context)
+      await this.runStreamJsonTurn(rt, msg, prompt, images, opts, context)
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err)
       this.finishMessage(
@@ -1153,6 +1212,7 @@ export class AgentChatManager {
     rt: ChatRuntime,
     msg: AgentChatMessage,
     prompt: string,
+    images: readonly LoadedChatImage[],
     opts: AgentChatSendOpts,
     context: HostContext
   ): Promise<void> {
@@ -1166,6 +1226,7 @@ export class AgentChatManager {
       rejectTurn = rej
     })
 
+    let ownClient = rt.piRpc
     const activeCallbacks = {
       onTextDelta: (d: string) => {
         const cur = rt.messages.find((m) => m.id === rt.activeAssistantId)
@@ -1210,6 +1271,11 @@ export class AgentChatManager {
         this.emitState(rt)
       },
       onExit: (code: number, stderr: string) => {
+        // A process stopped during startup must not end a newer turn.
+        if (rt.piRpc !== ownClient && (rt.piRpc || msg.status !== 'streaming')) {
+          resolveTurn()
+          return
+        }
         rt.ready = false
         rt.piRpc = undefined
         const cur = rt.messages.find((m) => m.id === rt.activeAssistantId)
@@ -1227,6 +1293,7 @@ export class AgentChatManager {
 
     if (!rt.piRpc || !rt.piRpc.alive) {
       const client = new PiRpcClient(activeCallbacks)
+      ownClient = client
       if (isRemoteNative) {
         const args = ['--mode', 'rpc']
         const model = rt.model || opts.model?.trim() || opts.preferences?.model?.trim()
@@ -1303,6 +1370,10 @@ export class AgentChatManager {
           spawnLocalChatProcess({ bin, args: rpcArgs, cwd: spec.cwd, env }, cb)
         )
       }
+      if (msg.status !== 'streaming') {
+        client.close()
+        return
+      }
       rt.piRpc = client
       rt.ready = true
       this.emitState(rt)
@@ -1317,7 +1388,7 @@ export class AgentChatManager {
     }
 
     try {
-      await rt.piRpc.prompt(prompt)
+      await rt.piRpc.prompt(promptWithImages(prompt, images.length), images)
       await turnDone
     } catch (err) {
       rejectTurn(err instanceof Error ? err : new Error(String(err)))
@@ -1370,6 +1441,7 @@ export class AgentChatManager {
     rt: ChatRuntime,
     msg: AgentChatMessage,
     prompt: string,
+    images: readonly LoadedChatImage[],
     opts: AgentChatSendOpts,
     context: HostContext
   ): Promise<void> {
@@ -1409,15 +1481,19 @@ export class AgentChatManager {
       },
       onCatalogUpdate: (update: AcpCatalogUpdate) => {
         this.applyAcpCatalog(rt, update)
-      },
-      onExit: (_code: number, _stderr: string) => {
-        rt.ready = false
-        rt.acp = undefined
       }
     })
 
     if (!rt.acp || !rt.acp.alive) {
-      const client = new AcpClient(makeCallbacks())
+      const client: AcpClient = new AcpClient({
+        ...makeCallbacks(),
+        onExit: () => {
+          // A process stopped during startup must not detach a newer one.
+          if (rt.acp !== client) return
+          rt.ready = false
+          rt.acp = undefined
+        }
+      })
       const subArgs = acpSubcommandArgs(rt.kind)
       const desiredModel = rt.model || opts.model || opts.preferences?.model || undefined
       const desiredEffort = rt.effort || opts.reasoningEffort || opts.effort || undefined
@@ -1470,12 +1546,23 @@ export class AgentChatManager {
         rt.nativeSessionId = sid
       }
 
+      if (msg.status !== 'streaming') {
+        client.close()
+        return
+      }
       rt.acp = client
       rt.ready = true
       this.emitState(rt)
     }
 
-    await rt.acp.prompt(prompt)
+    const acp = rt.acp
+    const inline = acp.supportsImages
+    const text = inline
+      ? promptWithImages(prompt, images.length)
+      : promptWithImagePaths(prompt, await this.imagePaths(rt, images))
+    // Stop can land while images are being copied.
+    if (msg.status !== 'streaming') return
+    await acp.prompt(text, inline ? images : [])
     this.finishMessage(rt, msg, rt.abortedTurn ? 'aborted' : 'done')
   }
 
@@ -1483,6 +1570,7 @@ export class AgentChatManager {
     rt: ChatRuntime,
     msg: AgentChatMessage,
     prompt: string,
+    images: readonly LoadedChatImage[],
     opts: AgentChatSendOpts,
     context: HostContext
   ): Promise<void> {
@@ -1490,6 +1578,12 @@ export class AgentChatManager {
     const isRemoteNative = !isLocal && rt.executionMode === 'remote-native'
     const effectiveModel = rt.model || opts.model || opts.preferences?.model || undefined
     const effectiveEffort = rt.effort || opts.reasoningEffort || opts.effort || undefined
+
+    // Claude reads images from stdin; the other CLIs open them from disk.
+    const imagePaths = rt.kind === 'claude' ? [] : await this.imagePaths(rt, images)
+    const cliPrompt = IMAGE_FLAG_KINDS.has(rt.kind)
+      ? promptWithImages(prompt, images.length)
+      : promptWithImagePaths(prompt, imagePaths)
 
     let streamError: string | undefined
     const parser = new StreamJsonTurnParser(rt.kind, {
@@ -1509,12 +1603,17 @@ export class AgentChatManager {
     const splitter = createLineSplitter((line) => parser.feedLine(line))
 
     const exitCode = await new Promise<number>((resolve, reject) => {
+      // Stop can land before there is a process to close.
+      const stopped = () => msg.status !== 'streaming'
       const start = async () => {
+        if (stopped()) return resolve(0)
         if (isRemoteNative) {
           const { bin, fallbackBin } = remoteBinSpec(rt.kind)
           const spec = buildStreamJsonSpec({
             kind: rt.kind,
-            prompt,
+            prompt: cliPrompt,
+            images,
+            imagePaths,
             nativeSessionId: rt.nativeSessionId,
             model: effectiveModel,
             effort: effectiveEffort,
@@ -1540,6 +1639,7 @@ export class AgentChatManager {
               resolve(code)
             }
           })
+          if (stopped()) return handle.close()
           rt.activeTurnProc = handle
           if (spec.stdinPrompt !== undefined) handle.write(spec.stdinPrompt)
           handle.endInput()
@@ -1561,6 +1661,8 @@ export class AgentChatManager {
         rt.launchCleanup?.()
         rt.launchCleanup = prep.cleanup
 
+        if (stopped()) return resolve(0)
+
         const mcpConfigIdx = prep.args.indexOf('--mcp-config')
         const mcpConfigPath =
           mcpConfigIdx >= 0 && typeof prep.args[mcpConfigIdx + 1] === 'string'
@@ -1569,7 +1671,9 @@ export class AgentChatManager {
 
         const spec = buildStreamJsonSpec({
           kind: rt.kind,
-          prompt,
+          prompt: cliPrompt,
+          images,
+          imagePaths,
           nativeSessionId: rt.nativeSessionId,
           model: effectiveModel,
           effort: effectiveEffort,
@@ -1602,10 +1706,7 @@ export class AgentChatManager {
     })
 
     rt.ready = true
-    if (rt.abortedTurn) {
-      this.finishMessage(rt, msg, 'aborted')
-      return
-    }
+    if (msg.status !== 'streaming') return
     if (streamError) {
       this.finishMessage(rt, msg, 'error', streamError)
       return
@@ -1656,6 +1757,10 @@ export class AgentChatManager {
     if (!rt || !rt.running) return
     rt.abortedTurn = true
     if (rt.piRpc?.alive) {
+      // An open approval blocks the turn from ending.
+      if (rt.pendingPermission) {
+        rt.piRpc.respondPermission(rt.pendingPermission.requestId, 'cancel')
+      }
       await rt.piRpc.abort()
     } else if (rt.acp?.alive) {
       rt.acp.cancel()

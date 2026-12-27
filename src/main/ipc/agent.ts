@@ -909,6 +909,15 @@ export function registerAgentIpc(
     }
   )
 
+  ipcMain.handle(IPC.agentChatSaveImage, (_e, data: Uint8Array): Promise<string> => {
+    if (!(data instanceof Uint8Array)) throw new Error('Invalid image data.')
+    return chatManager.saveImage(data)
+  })
+
+  ipcMain.handle(IPC.agentChatReadImage, (_e, id: string): Promise<string | null> | null =>
+    typeof id === 'string' ? chatManager.readImage(id) : null
+  )
+
   // Live cwd updates from the renderer's OSC 7 tracking. Fire-and-forget: a
   // stray update before the agent is open is harmless (the next open seeds from
   // opts.cwd and the renderer re-pushes), so we just record the latest value.

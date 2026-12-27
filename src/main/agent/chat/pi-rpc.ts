@@ -184,16 +184,26 @@ export class PiRpcClient {
     })
   }
 
-  async prompt(message: string): Promise<void> {
+  async prompt(
+    message: string,
+    images: ReadonlyArray<{ data: string; mimeType: string }> = []
+  ): Promise<void> {
     this.activeTurn = true
     this.sawDeltaInTurn = false
     this.abortRequested = false
     try {
-      await this.request({
-        type: 'prompt',
-        message,
-        streamingBehavior: 'followUp'
-      })
+      await this.request(
+        {
+          type: 'prompt',
+          message,
+          ...(images.length > 0
+            ? { images: images.map(({ data, mimeType }) => ({ type: 'image', data, mimeType })) }
+            : {}),
+          streamingBehavior: 'followUp'
+        },
+        // Images can take a while to reach a CLI on a slow SSH link.
+        images.length > 0 ? 120_000 : undefined
+      )
     } catch (err) {
       this.activeTurn = false
       throw err

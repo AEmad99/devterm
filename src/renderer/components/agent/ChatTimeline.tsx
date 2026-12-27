@@ -53,6 +53,7 @@ import {
   type WorkItem
 } from '../../lib/chat-timeline'
 import { toast } from '../../store/toasts'
+import { ChatImages } from './ChatImages'
 
 const ACTION_ICONS: Record<ToolAction, LucideIcon> = {
   read: Eye,
@@ -346,20 +347,23 @@ const UserMessage = memo(function UserMessage({ msg }: { msg: AgentChatMessage }
   const isDir = (path: string) => mentions.find((m) => m.path === path)?.isDir
   return (
     <div className="agent-chat-user">
-      <div className="agent-chat-bubble">
-        {loose.length > 0 && (
-          <div className="agent-chat-loose-mentions">
-            {loose.map((m) => (
-              <MentionChip key={m.path} path={m.path} isDir={m.isDir} />
-            ))}
-          </div>
-        )}
-        {segments.map((s, i) =>
-          s.mention ? <MentionChip key={i} path={s.mention} isDir={isDir(s.mention)} /> : s.text
-        )}
-      </div>
+      {msg.images && <ChatImages images={msg.images} />}
+      {(text || loose.length > 0) && (
+        <div className="agent-chat-bubble">
+          {loose.length > 0 && (
+            <div className="agent-chat-loose-mentions">
+              {loose.map((m) => (
+                <MentionChip key={m.path} path={m.path} isDir={m.isDir} />
+              ))}
+            </div>
+          )}
+          {segments.map((s, i) =>
+            s.mention ? <MentionChip key={i} path={s.mention} isDir={isDir(s.mention)} /> : s.text
+          )}
+        </div>
+      )}
       <div className="agent-chat-meta">
-        <CopyButton text={text} label="Copy message" />
+        {text && <CopyButton text={text} label="Copy message" />}
         <span>{clock(msg.createdAt)}</span>
       </div>
     </div>
