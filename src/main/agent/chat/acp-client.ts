@@ -410,7 +410,7 @@ export class AcpClient {
         'initialize',
         {
           protocolVersion: 1,
-          clientInfo: { name: 'DevTerm', version: '1.13.0' },
+          clientInfo: { name: 'DevTerm', version: '1.13.1' },
           clientCapabilities: {}
         },
         12_000
