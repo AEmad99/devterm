@@ -3,6 +3,12 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## Unreleased
+
+### Fixed
+
+- **The copy buttons in agent chat work again.** Copying a message, a code block, or a file path said "Copied" but left the clipboard unchanged. A copy that fails now says so. The copy buttons in Settings had the same problem.
+
 ## 1.15.0 — 2026-12-28
 
 ### Changed

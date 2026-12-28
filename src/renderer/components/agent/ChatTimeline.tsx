@@ -37,6 +37,7 @@ import type {
   AgentExecutionMode
 } from '@shared/types'
 import { renderMarkdownToSafeHtmlCached } from '../../lib/markdown-preview'
+import { copyText } from '../../lib/clipboard'
 import { highlightCodeElement } from '../../lib/code-highlight'
 import {
   describeTool,
@@ -85,9 +86,9 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       className="agent-chat-meta-btn"
       title={copied ? 'Copied' : label}
       aria-label={label}
-      onClick={() => {
-        void navigator.clipboard?.writeText(text)
-        setCopied(true)
+      onClick={async () => {
+        if (await copyText(text)) setCopied(true)
+        else toast('Copy failed', 'err')
       }}
     >
       {copied ? <Check size={13} /> : <Copy size={13} />}
@@ -161,11 +162,12 @@ const MarkdownBlock = memo(function MarkdownBlock({
       btn.setAttribute('aria-pressed', String(frame.classList.toggle('is-wrapped')))
       return
     }
-    void navigator.clipboard?.writeText(frame.querySelector('pre')?.textContent ?? '')
-    btn.textContent = 'Copied'
-    window.setTimeout(() => {
-      btn.textContent = 'Copy'
-    }, 1400)
+    void copyText(frame.querySelector('pre')?.textContent ?? '').then((ok) => {
+      btn.textContent = ok ? 'Copied' : 'Copy failed'
+      window.setTimeout(() => {
+        btn.textContent = 'Copy'
+      }, 1400)
+    })
   }, [])
 
   return (
@@ -378,9 +380,9 @@ function MentionChip({ path, isDir }: { path: string; isDir?: boolean }) {
       type="button"
       className="agent-chat-chip"
       title={`Copy path: ${path}`}
-      onClick={() => {
-        void navigator.clipboard?.writeText(path)
-        toast(`Copied ${path}`)
+      onClick={async () => {
+        if (await copyText(path)) toast(`Copied ${path}`)
+        else toast('Copy failed', 'err')
       }}
     >
       <Icon size={12} />

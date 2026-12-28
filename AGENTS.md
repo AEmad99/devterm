@@ -161,6 +161,7 @@ Project skills in `.claude/skills/` (load via the skill tool, they carry the exa
 - Keybindings: ids in `lib/hotkeys.ts`, user-overridable; App focus guards avoid firing most shortcuts while typing in an editor.
 - Window: normal framed opaque BrowserWindow — Windows owns snapping/titlebar; never add custom snap or fake window controls. Key flags: `backgroundThrottling: false`, `webviewTag: true`, `autoHideMenuBar`, caches pinned into `userData`, top frame navigation-locked, `appUserModelId com.devterm.app`. Optional `keepSessionsInTray` hides the main window while the main process, PTYs, SSH clients, and agents stay alive; tray reopen sends every terminal surface through hibernate replay.
 - Auto-update: `src/main/updater.ts` (electron-updater, GitHub `AEmad99/devterm`, unsigned, skipped in dev/self-test).
+- Copy text with `copyText()` (`lib/clipboard.ts`) or `window.devterm.clipboard`, never `navigator.clipboard`: the app window denies that permission.
 - Shared UI helpers: `ConfirmDialog`, `useEscapeKey`, `formatBytes`, `ModalShell` a11y (`role="dialog"`, `aria-modal`, `aria-labelledby`); pane tabs use `role="tablist"` / `role="tab"`.
 
 ## Persistence

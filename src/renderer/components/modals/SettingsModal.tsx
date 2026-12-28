@@ -499,7 +499,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
 
   const copyText = async (text: string) => {
     try {
-      await navigator.clipboard.writeText(text)
+      await window.devterm.clipboard.writeText(text)
       setShellHint(`Copied: ${text}`)
       if (hintTimerRef.current) clearTimeout(hintTimerRef.current)
       hintTimerRef.current = setTimeout(() => {
