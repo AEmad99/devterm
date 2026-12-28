@@ -24,6 +24,7 @@ export function applyChatEvent(
   if (ev.type === 'cleared') {
     return {
       ...prev,
+      title: undefined,
       messages: [],
       running: false,
       pendingPermission: undefined,
@@ -323,6 +324,50 @@ function actionPhrase(action: ToolAction, tools: readonly ToolPart[]): string {
     case 'other':
       return `used ${plural(n, 'tool')}`
   }
+}
+
+/** First sentence or heading of a thought, as one plain line. */
+export function thoughtPreview(text: string): string {
+  const line =
+    text
+      .split('\n')
+      .map((l) =>
+        l
+          .replace(/^\s*(?:#{1,6}|[-*+>]|\d+\.)\s+/, '')
+          .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+          .replace(/\*\*|__|`/g, '')
+          .trim()
+      )
+      .find((l) => /[\p{L}\p{N}]/u.test(l)) ?? ''
+  return (/^.{12,}?[.?!](?=\s)/.exec(line)?.[0] ?? line).slice(0, 240)
+}
+
+export type WorkRow = { item: WorkItem; count: number }
+
+/**
+ * Rows of an opened work block. Finished thoughts without text are dropped, and
+ * calls that carry no details share one row instead of repeating the same words.
+ */
+export function workRows(items: readonly WorkItem[]): WorkRow[] {
+  const bare = (i: WorkItem) => i.type === 'tool' && !i.summary && !i.args && !i.output
+  const rows: WorkRow[] = []
+  for (const item of items) {
+    if (item.type === 'thinking' && item.done && !item.text.trim()) continue
+    const last = rows[rows.length - 1]
+    if (
+      last?.item.type === 'tool' &&
+      item.type === 'tool' &&
+      bare(last.item) &&
+      bare(item) &&
+      last.item.name === item.name &&
+      last.item.status === item.status
+    ) {
+      last.count++
+    } else {
+      rows.push({ item, count: 1 })
+    }
+  }
+  return rows
 }
 
 /** Header of a collapsed work block, e.g. "Read 2 files, ran 3 commands". */

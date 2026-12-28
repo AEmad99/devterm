@@ -6,6 +6,7 @@ import type {
   AgentChatToolStatus
 } from '@shared/types'
 import { UNDESCRIBED_COMMAND } from '@shared/chat-catalog'
+import { describeToolInput, shortenToolPath } from './tool-summary'
 import { createLineSplitter, type ChatProcessHandle } from './transport'
 
 export interface AcpCatalogUpdate {
@@ -34,6 +35,8 @@ export interface AcpCallbacks {
     options: AgentChatPermissionOption[]
   }) => void
   onCatalogUpdate?: (update: AcpCatalogUpdate) => void
+  /** The agent named the conversation itself. */
+  onTitle?: (title: string) => void
   onExit: (code: number, stderr: string) => void
 }
 
@@ -102,52 +105,6 @@ function mapPermissionKind(kind: unknown): AgentChatPermissionOption['kind'] {
   return undefined
 }
 
-/** Shorten verbose absolute paths (e.g. `/C:/Users/.../mcp/devterm/foo.json`) for timeline labels. */
-function shortenToolPath(raw: string): string {
-  const norm = raw
-    .replace(/\\/g, '/')
-    .replace(/^\/([A-Za-z]:\/)/, '$1')
-    .trim()
-  if (norm.length <= 44) return norm
-  const parts = norm.split('/').filter(Boolean)
-  if (parts.length <= 3) return norm
-  return `…/${parts.slice(-3).join('/')}`
-}
-
-/** Extract a concise non-duplicative detail string from a tool call's rawInput. */
-function summarizeRawInput(rawInput: unknown): string | undefined {
-  const obj = asObj(rawInput)
-  if (!obj) {
-    return typeof rawInput === 'string' && rawInput.trim()
-      ? rawInput.replace(/\s+/g, ' ').trim().slice(0, 96)
-      : undefined
-  }
-  for (const key of [
-    'command',
-    'cmd',
-    'path',
-    'file_path',
-    'filePath',
-    'url',
-    'query',
-    'pattern'
-  ]) {
-    const val = obj[key]
-    if (typeof val === 'string' && val.trim()) {
-      const clean = val.replace(/\s+/g, ' ').trim()
-      if (key === 'path' || key === 'file_path' || key === 'filePath') {
-        return shortenToolPath(clean)
-      }
-      return clean.slice(0, 96)
-    }
-  }
-  for (const key of ['tool', 'name', 'server']) {
-    const val = obj[key]
-    if (typeof val === 'string' && val.trim()) return val.trim().slice(0, 64)
-  }
-  return undefined
-}
-
 /**
  * Normalize verbose ACP tool titles into crisp, deduplicated `(name, summary)` pairs.
  * Handles cases seen in Antigravity / other ACP servers:
@@ -162,11 +119,13 @@ export function formatAcpToolLabel(
   prev?: { name: string; summary?: string }
 ): { name: string; summary?: string } {
   const title = rawTitle?.replace(/\s+/g, ' ').trim()
-  const inputSummary = summarizeRawInput(rawInput)
+  const input = describeToolInput(rawInput)
+  // Status updates often leave the arguments out.
+  const inputSummary = input.summary ?? prev?.summary
 
   const mcpMatch = title?.match(/^MCP\s+Tool(?:\s+(.+))?$/i)
   if (mcpMatch) {
-    const toolName = mcpMatch[1]?.trim()
+    const toolName = mcpMatch[1]?.trim() || input.tool
     if (toolName) {
       const summary =
         inputSummary && inputSummary.toLowerCase() !== toolName.toLowerCase()
@@ -202,9 +161,15 @@ export function formatAcpToolLabel(
     return { name: verb, summary: target }
   }
 
+  // A title such as "Run command" or "Check pod status" says less than the command.
+  if (title && input.command && !/^[\w.-]+$/.test(title)) {
+    return { name: 'Run', summary: inputSummary }
+  }
+
   const cmdMatch = title?.match(/^(Run|Exec|Execute|Command|Shell|Terminal|Bash)\s+(.+)$/i)
   if (cmdMatch) {
-    return { name: 'Run', summary: cmdMatch[2].slice(0, 96) }
+    const generic = /^command$/i.test(cmdMatch[2])
+    return { name: 'Run', summary: generic ? inputSummary : cmdMatch[2].slice(0, 240) }
   }
 
   if (title) {
@@ -749,6 +714,12 @@ export class AcpClient {
       return
     }
 
+    if (kind === 'session_info_update') {
+      const title = asStr(update.title)?.trim()
+      if (title) this.cb.onTitle?.(title)
+      return
+    }
+
     if (kind === 'available_models_update' || kind === 'models_update') {
       const parsed = parseAcpModels(update.models ?? update)
       const catalogUpdate: AcpCatalogUpdate = {}
@@ -795,12 +766,7 @@ export class AcpClient {
       const { name, summary } = formatAcpToolLabel(rawTitle, acpKind, update.rawInput, prev)
       this.toolMeta.set(callId, { name, summary })
 
-      const args =
-        update.rawInput !== undefined
-          ? typeof update.rawInput === 'string'
-            ? update.rawInput
-            : JSON.stringify(update.rawInput, null, 2)
-          : undefined
+      const { args } = describeToolInput(update.rawInput)
       const output =
         extractToolContent(update.content) ??
         (update.rawOutput !== undefined

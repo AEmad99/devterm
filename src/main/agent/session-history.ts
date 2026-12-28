@@ -1266,6 +1266,15 @@ export class AgentHistoryStore {
     return this.buildDetail(session)
   }
 
+  /** Title written by the agent. Never replaces one the operator typed. */
+  setGeneratedTitle(id: string, title: string): void {
+    this.ensureLoaded()
+    const session = this.sessions.find((s) => s.id === id)
+    if (!session || session.customTitle || session.title === title) return
+    session.title = title
+    this.saveIndex()
+  }
+
   rename(id: string, title: string): AgentHistorySession | null {
     this.ensureLoaded()
     const clean = title.replace(/[\r\n]+/g, ' ').trim().slice(0, 120)

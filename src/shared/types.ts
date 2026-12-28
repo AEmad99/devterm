@@ -514,6 +514,8 @@ export interface AgentChatState {
   cwd?: string
   running: boolean
   ready: boolean
+  /** Short name of the conversation; unset until the first message. */
+  title?: string
   messages: AgentChatMessage[]
   pendingPermission?: AgentChatPermissionRequest
   error?: string

@@ -32,6 +32,7 @@ import {
   X
 } from 'lucide-react'
 import { MAX_CHAT_IMAGES } from '@shared/types'
+import { quickTitle } from '@shared/chat-title'
 import type {
   AgentChatCatalog,
   AgentChatEvent,
@@ -1174,7 +1175,7 @@ export default function AgentChatPane({
   const folder = formatShortCwd(indexedCwd || cwd)
   const firstPrompt = allMessages.find((m) => m.role === 'user')?.parts[0]
   const title =
-    firstPrompt?.type === 'text' ? firstPrompt.text.trim().split('\n')[0] || 'Image' : 'New chat'
+    chatState?.title ?? (firstPrompt?.type === 'text' ? quickTitle(firstPrompt.text) : 'New chat')
   const isEmpty = allMessages.length === 0
   const hasContent = Boolean(draft.trim()) || images.length > 0
   const canSend = hasContent && pendingImages === 0 && !hostClosed

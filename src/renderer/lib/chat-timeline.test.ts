@@ -8,7 +8,9 @@ import {
   groupMessageParts,
   splitMentions,
   summarizeWork,
+  thoughtPreview,
   toolAction,
+  workRows,
   type ToolPart
 } from './chat-timeline'
 
@@ -91,6 +93,30 @@ describe('chat-timeline', () => {
       0
     )
     assert.equal(foldFinishedTurn(groupMessageParts([text('a')])).folded.length, 0)
+  })
+
+  it('previews a thought and folds rows that say nothing', () => {
+    assert.equal(
+      thoughtPreview('**Checking the alert rules**\n\nThe rule fires.'),
+      'Checking the alert rules'
+    )
+    assert.equal(
+      thoughtPreview('The rule in `a.py` fires too early. I will read it.'),
+      'The rule in a.py fires too early.'
+    )
+    assert.equal(thoughtPreview(' \n--\n'), '')
+    const rows = workRows([
+      tool('run_command'),
+      tool('run_command'),
+      { type: 'thinking', text: ' ', done: true },
+      tool('run_command'),
+      tool('run_command', 'uptime'),
+      tool('run_command', 'uptime')
+    ])
+    assert.deepEqual(
+      rows.map((r) => r.count),
+      [3, 1, 1]
+    )
   })
 
   it('formats durations', () => {

@@ -3,6 +3,17 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## Unreleased
+
+### Changed
+
+- **Agent chats get a real title.** The header used to repeat your whole message. It now shows a short title at once, then one the agent writes from what you asked. Naming is a separate small request to the same agent, with tool use refused, so it never appears in the chat. Agent History uses the title too, unless you renamed the session. Naming rules follow [T3 Code](https://github.com/pingdotgg/t3code) (MIT, © 2026 T3 Tools Inc.).
+- **The agent's steps say what they did.** Each row shows the command, file, or search, and thoughts show their first sentence. Open a row for the full command and output. An opened list has its own scroll area and follows new steps.
+
+### Fixed
+
+- Antigravity steps no longer read "run command" with no details. DevTerm missed the command because Antigravity nests it inside another call.
+
 ## 1.13.1 — 2026-12-27
 
 ### Fixed

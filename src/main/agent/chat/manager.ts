@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
+import { quickTitle } from '@shared/chat-title'
 import { MAX_CHAT_IMAGES } from '@shared/types'
 import type {
   AgentChatCatalog,
@@ -86,14 +87,18 @@ import {
   type DiscoveredCommand
 } from './command-discovery'
 import { discoverCliCatalog } from './model-discovery'
+import { generateTitle, parseTitle, titleArgs, type TitleRun } from './title'
 import { StreamJsonTurnParser, type StreamJsonCatalogUpdate } from './stream-json'
 import {
   buildRemoteChatShellCommand,
   createLineSplitter,
   spawnLocalChatProcess,
   spawnRemoteChatProcess,
+  type ChatProcessCallbacks,
   type ChatProcessHandle
 } from './transport'
+
+const MAX_TITLE_TRIES = 3
 
 const ACP_PREFERRED_KINDS = new Set<AgentKind>([
   'antigravity',
@@ -113,6 +118,12 @@ interface ChatRuntime {
   cwd?: string
   running: boolean
   ready: boolean
+  title?: string
+  /** The title came from the agent or the operator, not from `quickTitle`. */
+  titleSettled?: boolean
+  titleTries: number
+  titleRun?: TitleRun
+  cancelTitle?: () => void
   messages: AgentChatMessage[]
   pendingPermission?: AgentChatPermissionRequest
   error?: string
@@ -149,6 +160,7 @@ export interface AgentChatManagerDeps {
   confirmTool: (sessionId: string, tool: string, detail: string) => Promise<ConfirmOutcome>
   recordPrompt?: (sessionId: string, prompt: string) => void
   recordAssistant?: (sessionId: string, text: string) => void
+  recordTitle?: (sessionId: string, title: string) => void
 }
 
 function defaultProtocolFor(kind: AgentKind, acpFallback?: boolean): AgentChatProtocol {
@@ -694,6 +706,7 @@ export class AgentChatManager {
       cwd: rt.cwd,
       running: rt.running,
       ready: rt.ready,
+      title: rt.title,
       messages: rt.messages,
       pendingPermission: rt.pendingPermission,
       error: rt.error,
@@ -753,6 +766,7 @@ export class AgentChatManager {
       cwd: opts.cwd ?? this.cwds.get(opts.sessionId),
       running: false,
       ready: false,
+      titleTries: 0,
       messages: [],
       model: this.selectedModels.get(opts.sessionId),
       effort: this.selectedEfforts.get(opts.sessionId),
@@ -767,6 +781,9 @@ export class AgentChatManager {
   private teardownProcesses(rt: ChatRuntime): void {
     rt.activeTurnProc?.close()
     rt.activeTurnProc = undefined
+    rt.cancelTitle?.()
+    rt.cancelTitle = undefined
+    rt.titleRun = undefined
     rt.piRpc?.close()
     rt.piRpc = undefined
     rt.acp?.close()
@@ -872,6 +889,7 @@ export class AgentChatManager {
 
     if (slashCmd === 'name' && slashArgs && rt.piRpc?.alive) {
       const ok = await rt.piRpc.setSessionName(slashArgs)
+      if (ok) this.settleTitle(rt, slashArgs.replace(/\s+/g, ' ').slice(0, 80))
       const infoMsg: AgentChatMessage = {
         id: randomUUID(),
         role: 'assistant',
@@ -892,6 +910,8 @@ export class AgentChatManager {
       this.emitState(rt)
       return this.snapshot(rt)
     }
+
+    rt.title ??= quickTitle(rawPrompt)
 
     // Mark the turn as running before any file read, so a second send cannot slip in.
     const assistantMsg: AgentChatMessage = {
@@ -999,6 +1019,61 @@ export class AgentChatManager {
       }
     }
     return rows.join('\n')
+  }
+
+  private settleTitle(rt: ChatRuntime, title: string): void {
+    rt.cancelTitle?.()
+    rt.cancelTitle = undefined
+    rt.title = title
+    rt.titleSettled = true
+    this.deps.recordTitle?.(rt.sessionId, title)
+    this.emitState(rt)
+  }
+
+  /** A name the agent chose, unless it only repeats the message or comes too late. */
+  private acceptAgentTitle(rt: ChatRuntime, raw: string): void {
+    const title = parseTitle(raw)
+    if (!title || rt.titleSettled) return
+    const plain = (t: string) =>
+      t
+        .toLowerCase()
+        .replace(/[\s.…]+/g, ' ')
+        .trim()
+    const echo = rt.messages.some(
+      (m) =>
+        m.role === 'user' &&
+        m.parts[0]?.type === 'text' &&
+        plain(m.parts[0].text).startsWith(plain(title))
+    )
+    if (!echo) this.settleTitle(rt, title)
+  }
+
+  /**
+   * Have the chat's own CLI name the conversation, next to the running turn.
+   * Failure is silent: the title taken from the message stays.
+   */
+  private startTitle(rt: ChatRuntime): void {
+    if (!rt.titleRun || rt.titleSettled || rt.cancelTitle) return
+    if (rt.titleTries >= MAX_TITLE_TRIES) return
+    rt.titleTries++
+    const texts = rt.messages
+      .filter((m) => m.role === 'user')
+      .map((m) =>
+        [
+          ...m.parts.map((p) => (p.type === 'text' ? p.text : '')),
+          ...(m.images ?? []).map((i) => `[Image: ${i.name}]`)
+        ]
+          .filter(Boolean)
+          .join('\n')
+      )
+    const { result, cancel } = generateTitle(rt.titleRun, texts)
+    rt.cancelTitle = cancel
+    void result.then((title) => {
+      // Cleared or restarted since: this title belongs to the old conversation.
+      if (rt.cancelTitle !== cancel) return
+      rt.cancelTitle = undefined
+      if (title) this.settleTitle(rt, title)
+    })
   }
 
   private closeOpenThinking(msg: AgentChatMessage): void {
@@ -1301,6 +1376,15 @@ export class AgentChatManager {
         await client.attach((cb) =>
           spawnRemoteChatProcess(this.deps.ssh, rt.sessionId, command, cb)
         )
+        const titleCommand = buildRemoteChatShellCommand({
+          os: context.os,
+          bin: 'pi',
+          args: titleArgs('pi', { launchArgs: args }) ?? []
+        })
+        rt.titleRun = {
+          mode: 'text',
+          spawn: (cb) => spawnRemoteChatProcess(this.deps.ssh, rt.sessionId, titleCommand, cb)
+        }
       } else {
         const info = await this.ensureMcpBridge(rt, opts, context)
         const spawnCwd = isLocal ? resolveLocalSpawnCwd(rt.cwd) : undefined
@@ -1360,6 +1444,14 @@ export class AgentChatManager {
         await client.attach((cb) =>
           spawnLocalChatProcess({ bin, args: rpcArgs, cwd: spec.cwd, env }, cb)
         )
+        const nameArgs = [
+          ...(rt.kind === 'devterm' ? [spec.args[0]] : []),
+          ...(titleArgs('pi', { launchArgs: spec.args }) ?? [])
+        ]
+        rt.titleRun = {
+          mode: 'text',
+          spawn: (cb) => spawnLocalChatProcess({ bin, args: nameArgs, cwd: spec.cwd, env }, cb)
+        }
       }
       if (msg.status !== 'streaming') {
         client.close()
@@ -1378,6 +1470,7 @@ export class AgentChatManager {
       rt.piRpc.setCallbacks(activeCallbacks)
     }
 
+    this.startTitle(rt)
     try {
       await rt.piRpc.prompt(promptWithImages(prompt, images.length), images)
       await turnDone
@@ -1472,7 +1565,8 @@ export class AgentChatManager {
       },
       onCatalogUpdate: (update: AcpCatalogUpdate) => {
         this.applyAcpCatalog(rt, update)
-      }
+      },
+      onTitle: (title: string) => this.acceptAgentTitle(rt, title)
     })
 
     if (!rt.acp || !rt.acp.alive) {
@@ -1488,6 +1582,7 @@ export class AgentChatManager {
       const subArgs = acpSubcommandArgs(rt.kind)
       const desiredModel = rt.model || opts.model || opts.preferences?.model || undefined
       const desiredEffort = rt.effort || opts.reasoningEffort || opts.effort || undefined
+      let titleRun: TitleRun
 
       if (isRemoteNative) {
         const { bin, fallbackBin } = remoteBinSpec(rt.kind)
@@ -1499,15 +1594,15 @@ export class AgentChatManager {
           args: subArgs,
           env: remoteEnvFor(rt.kind)
         })
-        const sid = await client.start(
-          (cb) => spawnRemoteChatProcess(this.deps.ssh, rt.sessionId, command, cb),
-          {
-            cwd: rt.cwd || '.',
-            model: desiredModel,
-            effort: desiredEffort
-          }
-        )
-        rt.nativeSessionId = sid
+        const spawn = (cb: ChatProcessCallbacks) =>
+          spawnRemoteChatProcess(this.deps.ssh, rt.sessionId, command, cb)
+        const cwd = rt.cwd || '.'
+        titleRun = { mode: 'acp', spawn, cwd, model: desiredModel }
+        rt.nativeSessionId = await client.start(spawn, {
+          cwd,
+          model: desiredModel,
+          effort: desiredEffort
+        })
       } else {
         const info = await this.ensureMcpBridge(rt, opts, context)
         const extras = this.buildLocalLaunchExtras(rt, opts, context, desiredModel, desiredEffort)
@@ -1525,16 +1620,15 @@ export class AgentChatManager {
           }
         ]
         const env = withBinDirOnPath({ ...remoteEnvFor(rt.kind), ...prep.env }, bin)
-        const sid = await client.start(
-          (cb) => spawnLocalChatProcess({ bin, args: subArgs, cwd: prep.cwd, env }, cb),
-          {
-            cwd: prep.cwd,
-            mcpServers,
-            model: desiredModel,
-            effort: desiredEffort
-          }
-        )
-        rt.nativeSessionId = sid
+        const spawn = (cb: ChatProcessCallbacks) =>
+          spawnLocalChatProcess({ bin, args: subArgs, cwd: prep.cwd, env }, cb)
+        titleRun = { mode: 'acp', spawn, cwd: prep.cwd, model: desiredModel }
+        rt.nativeSessionId = await client.start(spawn, {
+          cwd: prep.cwd,
+          mcpServers,
+          model: desiredModel,
+          effort: desiredEffort
+        })
       }
 
       if (msg.status !== 'streaming') {
@@ -1542,6 +1636,7 @@ export class AgentChatManager {
         return
       }
       rt.acp = client
+      rt.titleRun = titleRun
       rt.ready = true
       this.emitState(rt)
     }
@@ -1553,6 +1648,7 @@ export class AgentChatManager {
       : promptWithImagePaths(prompt, await this.imagePaths(rt, images))
     // Stop can land while images are being copied.
     if (msg.status !== 'streaming') return
+    this.startTitle(rt)
     await acp.prompt(text, inline ? images : [])
     this.finishMessage(rt, msg, rt.abortedTurn ? 'aborted' : 'done')
   }
@@ -1632,6 +1728,21 @@ export class AgentChatManager {
           })
           if (stopped()) return handle.close()
           rt.activeTurnProc = handle
+          const nameArgs = titleArgs(rt.kind, { model: effectiveModel })
+          if (nameArgs) {
+            const nameCommand = buildRemoteChatShellCommand({
+              os: context.os,
+              bin,
+              fallbackBin,
+              args: nameArgs
+            })
+            rt.titleRun = {
+              mode: 'stream-json',
+              kind: rt.kind,
+              spawn: (cb) => spawnRemoteChatProcess(this.deps.ssh, rt.sessionId, nameCommand, cb)
+            }
+            this.startTitle(rt)
+          }
           if (spec.stdinPrompt !== undefined) handle.write(spec.stdinPrompt)
           handle.endInput()
           return
@@ -1691,6 +1802,15 @@ export class AgentChatManager {
         rt.activeTurnProc = handle
         if (spec.stdinPrompt !== undefined) handle.write(spec.stdinPrompt)
         handle.endInput()
+        const nameArgs = titleArgs(rt.kind, { model: effectiveModel, bridged: true })
+        if (nameArgs) {
+          rt.titleRun = {
+            mode: 'stream-json',
+            kind: rt.kind,
+            spawn: (cb) => spawnLocalChatProcess({ bin, args: nameArgs, cwd: prep.cwd, env }, cb)
+          }
+          this.startTitle(rt)
+        }
       }
 
       start().catch(reject)
@@ -1808,6 +1928,9 @@ export class AgentChatManager {
     const rt = this.runtimes.get(sessionId)
     if (!rt) return
     this.teardownProcesses(rt)
+    rt.title = undefined
+    rt.titleSettled = false
+    rt.titleTries = 0
     rt.messages = []
     rt.running = false
     rt.activeAssistantId = undefined

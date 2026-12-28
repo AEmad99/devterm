@@ -790,6 +790,10 @@ export function registerAgentIpc(
           text: text.slice(0, 8000)
         })
       }
+    },
+    recordTitle: (sessionId, title) => {
+      const sess = sessions.get(sessionId)
+      if (sess?.historyId) historyStore.setGeneratedTitle(sess.historyId, title)
     }
   })
 

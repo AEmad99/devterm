@@ -46,7 +46,9 @@ import {
   splitMentions,
   splitStreamingMarkdown,
   summarizeWork,
+  thoughtPreview,
   toolAction,
+  workRows,
   type TimelineBlock,
   type ToolAction,
   type ToolPart,
@@ -179,20 +181,27 @@ const MarkdownBlock = memo(function MarkdownBlock({
 function WorkLine({
   icon: Icon,
   label,
+  openLabel,
   detail,
+  code = false,
   live = false,
   failed = false,
   children
 }: {
   icon: LucideIcon
   label: string
+  /** Replaces the label and detail while the row is open. */
+  openLabel?: string
   detail?: string
+  /** The detail is a command. */
+  code?: boolean
   live?: boolean
   failed?: boolean
   children?: ReactNode
 }) {
   const [open, setOpen] = useState(false)
   const expandable = Boolean(children)
+  const summary = open ? openLabel : undefined
   return (
     <div className={`agent-chat-work${failed ? ' is-failed' : ''}${live ? ' is-live' : ''}`}>
       <button
@@ -207,8 +216,10 @@ function WorkLine({
           <Icon size={15} strokeWidth={1.8} />
         </span>
         <span className="agent-chat-work-label">
-          {label}
-          {detail && <span className="agent-chat-work-detail"> {detail}</span>}
+          {summary ?? label}
+          {detail && !summary && (
+            <span className={`agent-chat-work-detail${code ? ' is-code' : ''}`}> {detail}</span>
+          )}
         </span>
         {expandable && (
           <span className="agent-chat-work-chev">
@@ -221,24 +232,33 @@ function WorkLine({
   )
 }
 
-function WorkItemRow({ item }: { item: WorkItem }) {
+function WorkItemRow({ item, count = 1 }: { item: WorkItem; count?: number }) {
   if (item.type === 'thinking') {
     const text = item.text.trim()
+    const preview = thoughtPreview(text)
+    // Opening a thought that already fits on its row would only repeat it.
+    const more = text.length > preview.length + 8 || text.length > 60
     return (
-      <WorkLine icon={Brain} label={item.done ? 'Thought' : 'Thinking'} live={!item.done}>
-        {text ? <div className="agent-chat-thought">{text}</div> : undefined}
+      <WorkLine
+        icon={Brain}
+        label={preview || (item.done ? 'Thought' : 'Thinking')}
+        live={!item.done}
+      >
+        {text && more ? <div className="agent-chat-thought">{text}</div> : undefined}
       </WorkLine>
     )
   }
   const { verb, detail } = describeTool(item)
+  const action = toolAction(item.name)
   const failed = item.status === 'error'
-  // The arguments usually repeat the row's own label.
-  const args = item.args && item.args.trim() !== detail ? item.args : ''
+  // Short arguments only repeat the row's own label; long ones are cut off there.
+  const args = item.args && (item.args.trim() !== detail || item.args.length > 60) ? item.args : ''
   return (
     <WorkLine
-      icon={failed ? CircleAlert : ACTION_ICONS[toolAction(item.name)]}
-      label={verb}
+      icon={failed ? CircleAlert : ACTION_ICONS[action]}
+      label={count > 1 ? `${verb} × ${count}` : verb}
       detail={detail}
+      code={action === 'command'}
       live={item.status === 'running'}
       failed={failed}
     >
@@ -249,6 +269,33 @@ function WorkItemRow({ item }: { item: WorkItem }) {
         </pre>
       ) : undefined}
     </WorkLine>
+  )
+}
+
+/** Rows of an opened block, in a box that follows new steps while it is at the end. */
+function WorkRows({ items, live }: { items: WorkItem[]; live: boolean }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const atEnd = useRef(live)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (el && live && atEnd.current) el.scrollTop = el.scrollHeight
+  }, [items, live])
+  return (
+    <div
+      ref={ref}
+      className="agent-chat-work-rows"
+      role="region"
+      aria-label="Agent steps"
+      tabIndex={0}
+      onScroll={(e) => {
+        const el = e.currentTarget
+        atEnd.current = el.scrollHeight - el.clientHeight - el.scrollTop < 8
+      }}
+    >
+      {workRows(items).map(({ item, count }, i) => (
+        <WorkItemRow key={item.type === 'tool' ? item.callId : `t${i}`} item={item} count={count} />
+      ))}
+    </div>
   )
 }
 
@@ -266,8 +313,8 @@ function WorkBlock({
   // Stop marks the interrupted call as an error, which is not a failure.
   const failed = stopped ? 0 : tools.filter((t) => t.status === 'error').length
   const actions = new Set(tools.map((t) => toolAction(t.name)))
-  const itemKey = (item: WorkItem, i: number) => (item.type === 'tool' ? item.callId : `t${i}`)
-  const rows = items.map((item, i) => <WorkItemRow key={itemKey(item, i)} item={item} />)
+  const summary = `${summarizeWork(items)}${failed ? ` · ${failed} failed` : ''}`
+  const rows = <WorkRows items={items} live={live} />
 
   if (live) {
     const current = [...items]
@@ -276,14 +323,27 @@ function WorkBlock({
     const shown = current ?? items[items.length - 1]
     if (shown.type === 'thinking') {
       return (
-        <WorkLine icon={Brain} label={shown.done ? 'Thought' : 'Thinking'} live>
+        <WorkLine
+          icon={Brain}
+          label={thoughtPreview(shown.text) || (shown.done ? 'Thought' : 'Thinking')}
+          openLabel={summary}
+          live
+        >
           {rows}
         </WorkLine>
       )
     }
     const { verb, detail } = describeTool(shown)
+    const action = toolAction(shown.name)
     return (
-      <WorkLine icon={ACTION_ICONS[toolAction(shown.name)]} label={verb} detail={detail} live>
+      <WorkLine
+        icon={ACTION_ICONS[action]}
+        label={verb}
+        openLabel={summary}
+        detail={detail}
+        code={action === 'command'}
+        live
+      >
         {rows}
       </WorkLine>
     )
@@ -292,7 +352,7 @@ function WorkBlock({
   const icon =
     actions.size === 0 ? Brain : actions.size === 1 ? ACTION_ICONS[[...actions][0]] : Hammer
   return (
-    <WorkLine icon={icon} label={`${summarizeWork(items)}${failed ? ` · ${failed} failed` : ''}`}>
+    <WorkLine icon={icon} label={summary}>
       {rows}
     </WorkLine>
   )

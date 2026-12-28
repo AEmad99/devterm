@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto'
 import type { AgentChatSlashCommand, AgentChatToolStatus, AgentKind } from '@shared/types'
 import { UNDESCRIBED_COMMAND } from '@shared/chat-catalog'
+import { describeToolInput } from './tool-summary'
 
 export interface StreamJsonCatalogUpdate {
   model?: string
@@ -33,25 +34,9 @@ function asStr(v: unknown): string | undefined {
   return typeof v === 'string' ? v : undefined
 }
 
-function summarizeInput(input: unknown): string | undefined {
-  const obj = asObj(input)
-  if (!obj) return typeof input === 'string' ? input.slice(0, 140) : undefined
-  for (const key of [
-    'command',
-    'cmd',
-    'path',
-    'file_path',
-    'filePath',
-    'pattern',
-    'query',
-    'url'
-  ]) {
-    const val = obj[key]
-    if (typeof val === 'string' && val.trim()) {
-      return val.replace(/\s+/g, ' ').trim().slice(0, 140)
-    }
-  }
-  return undefined
+function toolInput(input: unknown): { summary?: string; args?: string } {
+  const { summary, args } = describeToolInput(input)
+  return { summary, args }
 }
 
 function stringifyVal(val: unknown): string | undefined {
@@ -211,8 +196,7 @@ export class StreamJsonTurnParser {
         this.cb.onToolUpsert({
           callId,
           name,
-          summary: summarizeInput(payload.input ?? payload.args),
-          args: stringifyVal(payload.input ?? payload.args),
+          ...toolInput(payload.input ?? payload.args),
           status: pType.includes('fail')
             ? 'error'
             : pType.includes('complet') || pType.includes('finish')
@@ -373,8 +357,7 @@ export class StreamJsonTurnParser {
             this.cb.onToolUpsert({
               callId,
               name,
-              summary: summarizeInput(block.input),
-              args: stringifyVal(block.input),
+              ...toolInput(block.input),
               status: 'running'
             })
           }
@@ -428,8 +411,7 @@ export class StreamJsonTurnParser {
       this.cb.onToolUpsert({
         callId,
         name,
-        summary: summarizeInput(args),
-        args: stringifyVal(args),
+        ...toolInput(args),
         output: stringifyVal(result),
         status:
           subtype === 'completed'
@@ -526,7 +508,7 @@ export class StreamJsonTurnParser {
         this.cb.onToolUpsert({
           callId: itemId,
           name: 'command',
-          summary: cmd.slice(0, 140),
+          summary: cmd.replace(/\s+/g, ' ').trim().slice(0, 240),
           args: cmd,
           output: asStr(item.aggregated_output),
           status
@@ -554,8 +536,7 @@ export class StreamJsonTurnParser {
         this.cb.onToolUpsert({
           callId: itemId,
           name,
-          summary: summarizeInput(item.arguments),
-          args: stringifyVal(item.arguments),
+          ...toolInput(item.arguments),
           output: stringifyVal(item.result ?? item.error),
           status: completed ? (item.error ? 'error' : 'completed') : 'running'
         })
@@ -593,8 +574,7 @@ export class StreamJsonTurnParser {
       this.cb.onToolUpsert({
         callId,
         name,
-        summary: summarizeInput(state?.input),
-        args: stringifyVal(state?.input),
+        ...toolInput(state?.input),
         output: stringifyVal(state?.output ?? state?.error),
         status: st === 'error' ? 'error' : st === 'completed' ? 'completed' : 'running'
       })
@@ -637,7 +617,7 @@ export class StreamJsonTurnParser {
           this.cb.onToolUpsert({
             callId,
             name,
-            args: asStr(fn?.arguments),
+            ...toolInput(fn?.arguments),
             status: 'running'
           })
         }

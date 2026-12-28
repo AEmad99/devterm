@@ -447,6 +447,12 @@
   color: var(--chat-muted);
 }
 
+.agent-chat-work-detail.is-code {
+  color: var(--chat-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
 .agent-chat-work-chev {
   display: inline-flex;
   flex: 0 0 auto;
@@ -462,6 +468,17 @@
 
 .agent-chat-work-body {
   padding: 2px 0 2px 20px;
+}
+
+.agent-chat-work-rows {
+  max-height: min(22rem, 50vh);
+  overflow: hidden auto;
+  border-radius: 6px;
+}
+
+.agent-chat-work-rows:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .agent-chat-thought {

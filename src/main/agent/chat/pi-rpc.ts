@@ -6,6 +6,7 @@ import type {
   AgentChatToolStatus
 } from '@shared/types'
 import { UNDESCRIBED_COMMAND } from '@shared/chat-catalog'
+import { describeToolInput } from './tool-summary'
 import { createLineSplitter, type ChatProcessHandle } from './transport'
 
 export interface PiRpcCallbacks {
@@ -37,33 +38,6 @@ function asObj(v: unknown): Record<string, unknown> | undefined {
 
 function asStr(v: unknown): string | undefined {
   return typeof v === 'string' ? v : undefined
-}
-
-function summarizeToolArgs(name: string, args: unknown): string | undefined {
-  const obj = asObj(args)
-  if (!obj) return typeof args === 'string' ? args.slice(0, 140) : undefined
-  for (const key of [
-    'command',
-    'cmd',
-    'path',
-    'file_path',
-    'filePath',
-    'url',
-    'pattern',
-    'query'
-  ]) {
-    const val = obj[key]
-    if (typeof val === 'string' && val.trim()) {
-      return val.replace(/\s+/g, ' ').trim().slice(0, 140)
-    }
-  }
-  const keys = Object.keys(obj)
-  if (keys.length === 0) return undefined
-  try {
-    return `${name}(${JSON.stringify(obj).slice(0, 120)})`
-  } catch {
-    return undefined
-  }
 }
 
 function stringifyToolResult(result: unknown): string | undefined {
@@ -449,11 +423,12 @@ export class PiRpcClient {
       const callId = asStr(msg.toolCallId) || randomUUID()
       const name = asStr(msg.toolName) || 'tool'
       this.toolNames.set(callId, name)
+      const { summary, args } = describeToolInput(msg.args)
       this.cb.onToolUpsert({
         callId,
         name,
-        summary: summarizeToolArgs(name, msg.args),
-        args: msg.args !== undefined ? stringifyToolResult(msg.args) : undefined,
+        summary,
+        args,
         status: 'running'
       })
       return
