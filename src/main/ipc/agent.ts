@@ -1,4 +1,4 @@
-import { ipcMain, BrowserWindow, app, dialog, type OpenDialogOptions } from 'electron'
+import { ipcMain, BrowserWindow, app, dialog, net, type OpenDialogOptions } from 'electron'
 import { createHash, randomUUID } from 'crypto'
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'fs'
 import { basename, isAbsolute, join } from 'path'
@@ -52,6 +52,7 @@ import {
   assertAgentBinPath,
   normalizeHandoffModel
 } from '../agent/agent-bin'
+import { AgentUpdater, isUpdatableAgent } from '../agent/updates'
 import { withBinDirOnPath } from '../agent/resolve-cli'
 import { buildClaudeMd, prepareClaudeLaunch } from '../agent/claude-launch'
 import { buildKimiMd, prepareKimiLaunch } from '../agent/kimi-launch'
@@ -986,6 +987,33 @@ export function registerAgentIpc(
   ipcMain.handle(IPC.agentCapabilities, (_e, forceRefresh: boolean) =>
     getBuiltinAgentCapabilities(forceRefresh === true)
   )
+
+  const updater = new AgentUpdater({
+    // Electron's fetch follows the system proxy settings; Node's does not.
+    fetchText: async (url) => {
+      const res = await net.fetch(url, { signal: AbortSignal.timeout(15_000) })
+      if (!res.ok) throw new Error(`${url} answered HTTP ${res.status}`)
+      return res.text()
+    },
+    runningCount: (kind) => {
+      let n = chatManager.localRunningCount(kind)
+      for (const sess of sessions.values()) {
+        const local = sess.executionMode === 'local-bridge'
+        if (!sess.agentExited && local && sess.lastOpts?.kind === kind) n++
+      }
+      return n
+    }
+  })
+
+  ipcMain.handle(IPC.agentUpdateCheck, (_e, kind: unknown, force: unknown) => {
+    if (!isUpdatableAgent(kind)) throw new Error('Unknown agent.')
+    return updater.check(kind, force === true)
+  })
+
+  ipcMain.handle(IPC.agentUpdateRun, (_e, kind: unknown) => {
+    if (!isUpdatableAgent(kind)) throw new Error('Unknown agent.')
+    return updater.update(kind)
+  })
 
   ipcMain.handle(IPC.agentChooseSkill, async (): Promise<AgentTrustedSkill | null> => {
     const options: OpenDialogOptions = {

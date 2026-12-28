@@ -174,6 +174,8 @@ const api: DevTermApi = {
       ipcRenderer.invoke(IPC.agentOpen, opts),
     capabilities: (forceRefresh = false) => ipcRenderer.invoke(IPC.agentCapabilities, forceRefresh),
     chooseSkill: () => ipcRenderer.invoke(IPC.agentChooseSkill),
+    checkUpdate: (kind, force = false) => ipcRenderer.invoke(IPC.agentUpdateCheck, kind, force),
+    runUpdate: (kind) => ipcRenderer.invoke(IPC.agentUpdateRun, kind),
     close: (sessionId: string) => ipcRenderer.send(IPC.agentClose, sessionId),
     setCwd: (sessionId: string, cwd: string) => ipcRenderer.send(IPC.agentSetCwd, sessionId, cwd),
     status: (sessionId: string): Promise<AgentSessionStatus | null> =>

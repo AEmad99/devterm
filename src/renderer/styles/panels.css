@@ -3022,6 +3022,23 @@
 .update-status-disabled {
   color: var(--muted);
 }
+.agent-update {
+  border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  padding-top: 10px;
+}
+.agent-update-log {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
 .rule-form {
   display: flex;
   flex-direction: column;

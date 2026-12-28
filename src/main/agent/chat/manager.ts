@@ -1991,6 +1991,16 @@ export class AgentChatManager {
     this.selectedEfforts.delete(sessionId)
   }
 
+  /** Chats of this kind with a live CLI process on this computer. */
+  localRunningCount(kind: AgentKind): number {
+    let n = 0
+    for (const rt of this.runtimes.values()) {
+      const live = rt.running || rt.piRpc || rt.acp || rt.activeTurnProc
+      if (rt.kind === kind && rt.executionMode === 'local-bridge' && live) n++
+    }
+    return n
+  }
+
   async closeAll(): Promise<void> {
     for (const id of [...this.runtimes.keys()]) {
       this.close(id)

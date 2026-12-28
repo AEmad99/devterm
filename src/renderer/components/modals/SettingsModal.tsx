@@ -35,6 +35,7 @@ import {
   type PerformancePresetId
 } from '../../lib/performance-presets'
 import ConfirmDialog from '../common/ConfirmDialog'
+import AgentUpdatesCard from '../agent/AgentUpdatesCard'
 import { useEscapeKey } from '../../lib/useEscapeKey'
 import {
   IconClose,
@@ -1618,6 +1619,8 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
                     )}
                   </div>
                 </div>
+
+                <AgentUpdatesCard onConfirm={setConfirmAction} />
 
                 <div className="settings-card">
                   <div className="settings-card-header">

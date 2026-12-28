@@ -3,6 +3,12 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## Unreleased
+
+### Added
+
+- **Update agent CLIs from inside DevTerm.** Settings → DevTerm Agent → Agent Updates shows the installed and latest version of Claude, Pi, OpenCode, Kimi, Grok, Codex, Antigravity, Muse Code, and Cursor on this computer. Update one, or all at once. Each update runs the agent's own updater, and if it fails you see what it reported. Agents installed on SSH hosts are not covered.
+
 ## 1.15.0 — 2026-12-28
 
 ### Changed

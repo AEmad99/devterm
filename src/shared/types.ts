@@ -376,6 +376,32 @@ export type AgentKind =
   | 'muse'
   | 'cursor'
 
+/** Agents that are separate CLIs on this computer (everything but the bundled one). */
+export type ExternalAgentKind = Exclude<AgentKind, 'devterm'>
+
+/** Installed and latest version of one agent CLI on this computer. */
+export interface AgentUpdateInfo {
+  kind: ExternalAgentKind
+  installed: boolean
+  path?: string
+  version?: string
+  /** Unset when the vendor's server could not be reached. */
+  latestVersion?: string
+  outdated: boolean
+  /** Agents of this kind running on this computer right now. */
+  running: number
+}
+
+export interface AgentUpdateResult {
+  /** The CLI's updater exited cleanly. */
+  ok: boolean
+  /** The installed version is different from before. */
+  changed: boolean
+  /** What the updater printed. */
+  output: string
+  info: AgentUpdateInfo
+}
+
 export interface AgentTrustedSkill {
   name: string
   path: string
@@ -1121,6 +1147,8 @@ export const IPC = {
   agentSetCwd: 'agent:set-cwd', // renderer -> main: live working-directory updates
   agentCapabilities: 'agent:capabilities',
   agentChooseSkill: 'agent:choose-skill',
+  agentUpdateCheck: 'agent:update:check',
+  agentUpdateRun: 'agent:update:run',
   /** Renderer reports docked | floating | hidden for confirm routing + windows. */
   agentSetUiMode: 'agent:set-ui-mode',
   /**
@@ -1497,6 +1525,10 @@ export interface DevTermApi {
     open(opts: AgentOpenOpts): Promise<AgentOpenResult>
     capabilities(forceRefresh?: boolean): Promise<AgentCapabilities>
     chooseSkill(): Promise<AgentTrustedSkill | null>
+    /** Installed and latest version of a local agent CLI. `force` skips the cache. */
+    checkUpdate(kind: ExternalAgentKind, force?: boolean): Promise<AgentUpdateInfo>
+    /** Run the CLI's own updater on this computer and wait for it. */
+    runUpdate(kind: ExternalAgentKind): Promise<AgentUpdateResult>
     close(sessionId: string): void
     /** Push the remote shell's live cwd so the agent's commands follow the operator's `cd`. */
     setCwd(sessionId: string, cwd: string): void
