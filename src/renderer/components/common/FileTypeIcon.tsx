@@ -185,7 +185,7 @@ function extension(name: string): string {
 }
 
 export interface FileTypeIconProps {
-  entry: FileEntry
+  entry: Pick<FileEntry, 'name' | 'isDir'> & Partial<FileEntry>
   /** Whether the directory is currently expanded (only meaningful for folders). */
   expanded?: boolean
   size?: number

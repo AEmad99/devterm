@@ -244,6 +244,8 @@ const api: DevTermApi = {
       ipcRenderer.invoke(IPC.agentChatSaveImage, data),
     readImage: (id: string): Promise<string | null> =>
       ipcRenderer.invoke(IPC.agentChatReadImage, id),
+    saveFile: (name: string, data: Uint8Array): Promise<string> =>
+      ipcRenderer.invoke(IPC.agentChatSaveFile, name, data),
     pathForFile: (file: File): string => webUtils.getPathForFile(file)
   },
   performance: {

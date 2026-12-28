@@ -94,6 +94,14 @@ export function loadChatImages(
   )
 }
 
+/** Private folder in the host's home for attachments. */
+export async function ensureRemoteDir(sftp: SFTPWrapper, name: string): Promise<string> {
+  const dir = posix.join(await sftpHome(sftp), name)
+  // Fails when the folder exists; a real problem shows up in the write that follows.
+  await new Promise<void>((resolve) => sftp.mkdir(dir, { mode: 0o700 }, () => resolve()))
+  return dir
+}
+
 /**
  * Copy images to the SSH host for a CLI there that can only open files.
  * Returns their paths in the host's own form.
@@ -102,9 +110,7 @@ export async function uploadChatImages(
   sftp: SFTPWrapper,
   images: readonly LoadedChatImage[]
 ): Promise<string[]> {
-  const dir = posix.join(await sftpHome(sftp), REMOTE_DIR)
-  // Fails when the folder exists; a real problem shows up in the write below.
-  await new Promise<void>((resolve) => sftp.mkdir(dir, { mode: 0o700 }, () => resolve()))
+  const dir = await ensureRemoteDir(sftp, REMOTE_DIR)
   const paths: string[] = []
   for (const image of images) {
     const target = posix.join(dir, image.id)

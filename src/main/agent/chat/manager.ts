@@ -2,10 +2,11 @@ import { randomUUID } from 'crypto'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { quickTitle } from '@shared/chat-title'
-import { isCustomAgentKind, MAX_CHAT_IMAGES } from '@shared/types'
+import { isCustomAgentKind, MAX_CHAT_FILES, MAX_CHAT_IMAGES } from '@shared/types'
 import type {
   AgentChatCatalog,
   AgentChatEvent,
+  AgentChatFile,
   AgentChatImage,
   AgentChatMention,
   AgentChatMessage,
@@ -32,6 +33,7 @@ import {
   uploadChatImages,
   type LoadedChatImage
 } from './images'
+import { localFilePaths, promptWithFiles, saveChatFile, uploadChatFiles } from './files'
 import { Policy } from '../../mcp/policy'
 import type { ConfirmOutcome } from '../../mcp/tools'
 import { browserControl } from '../../browser/control-instance'
@@ -412,6 +414,12 @@ export function buildStreamJsonSpec(opts: {
 /** CLIs whose stream-json mode has a flag for image files. */
 const IMAGE_FLAG_KINDS = new Set<AgentKind>(['codex', 'opencode'])
 
+/** Attachments as text, for Agent History and chat titles. */
+const attachmentLabels = (m: Pick<AgentChatMessage, 'images' | 'files'>): string[] => [
+  ...(m.images ?? []).map((i) => `[Image: ${i.name}]`),
+  ...(m.files ?? []).map((f) => `[File: ${f.name}]`)
+]
+
 export class AgentChatManager {
   private runtimes = new Map<string, ChatRuntime>()
   private cwds = new Map<string, string>()
@@ -430,6 +438,24 @@ export class AgentChatManager {
 
   readImage(id: string): Promise<string | null> {
     return readChatImage(this.imageDir, id)
+  }
+
+  private get fileDir(): string {
+    return join(this.deps.dataRoot, 'agent-artifacts', 'chat-files')
+  }
+
+  saveFile(name: string, data: Uint8Array): Promise<string> {
+    return saveChatFile(this.fileDir, name, data)
+  }
+
+  /**
+   * Paths the agent can open. SSH sessions always get copies on the host: that
+   * is where a native CLI runs, and what DevTerm's own file tools read.
+   */
+  private async filePaths(rt: ChatRuntime, files: readonly AgentChatFile[]): Promise<string[]> {
+    if (files.length === 0) return []
+    if (rt.sessionKind === 'local') return localFilePaths(this.fileDir, files)
+    return uploadChatFiles(await this.deps.ssh.getSftp(rt.sessionId), this.fileDir, files)
   }
 
   /** Paths the running CLI can open: on the host when it runs there. */
@@ -867,6 +893,7 @@ export class AgentChatManager {
       Boolean(m.path?.trim())
     )
     const images: AgentChatImage[] = (opts.images ?? []).slice(0, MAX_CHAT_IMAGES)
+    const files: AgentChatFile[] = (opts.files ?? []).slice(0, MAX_CHAT_FILES)
     const userMsg: AgentChatMessage = {
       id: randomUUID(),
       role: 'user',
@@ -874,6 +901,7 @@ export class AgentChatManager {
       kind: opts.kind,
       mentions: mentions.length > 0 ? mentions : undefined,
       images: images.length > 0 ? images : undefined,
+      files: files.length > 0 ? files : undefined,
       parts: [{ type: 'text', text: rawPrompt }],
       status: 'done'
     }
@@ -881,7 +909,7 @@ export class AgentChatManager {
     this.deps.emitEvent(rt.sessionId, { type: 'message', message: userMsg })
     this.deps.recordPrompt?.(
       rt.sessionId,
-      [rawPrompt, ...images.map((i) => `[Image: ${i.name}]`)].filter(Boolean).join('\n')
+      [rawPrompt, ...attachmentLabels(userMsg)].filter(Boolean).join('\n')
     )
 
     const effectiveModel =
@@ -950,7 +978,7 @@ export class AgentChatManager {
       return this.snapshot(rt)
     }
 
-    rt.title ??= quickTitle(rawPrompt)
+    rt.title ??= quickTitle(rawPrompt, files[0]?.name)
 
     // Mark the turn as running before any file read, so a second send cannot slip in.
     const assistantMsg: AgentChatMessage = {
@@ -1001,7 +1029,10 @@ export class AgentChatManager {
             ssh: this.deps.ssh
           })
         : undefined
-      formattedPrompt = formatPromptWithMentions(dispatchPrompt, mentions, snapshots)
+      formattedPrompt = promptWithFiles(
+        formatPromptWithMentions(dispatchPrompt, mentions, snapshots),
+        await this.filePaths(rt, files)
+      )
     } catch (err) {
       this.finishMessage(
         rt,
@@ -1098,10 +1129,7 @@ export class AgentChatManager {
     const texts = rt.messages
       .filter((m) => m.role === 'user')
       .map((m) =>
-        [
-          ...m.parts.map((p) => (p.type === 'text' ? p.text : '')),
-          ...(m.images ?? []).map((i) => `[Image: ${i.name}]`)
-        ]
+        [...m.parts.map((p) => (p.type === 'text' ? p.text : '')), ...attachmentLabels(m)]
           .filter(Boolean)
           .join('\n')
       )

@@ -56,6 +56,7 @@ import {
   type WorkItem
 } from '../../lib/chat-timeline'
 import { toast } from '../../store/toasts'
+import { ChatFiles } from './ChatFiles'
 import { ChatImages } from './ChatImages'
 
 const ACTION_ICONS: Record<ToolAction, LucideIcon> = {
@@ -410,6 +411,7 @@ const UserMessage = memo(function UserMessage({ msg }: { msg: AgentChatMessage }
   return (
     <div className="agent-chat-user">
       {msg.images && <ChatImages images={msg.images} />}
+      {msg.files && <ChatFiles files={msg.files} />}
       {(text || loose.length > 0) && (
         <div className="agent-chat-bubble">
           {loose.length > 0 && (

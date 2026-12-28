@@ -211,51 +211,6 @@
   margin: 0 auto;
 }
 
-.agent-chat-empty {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 24px;
-  text-align: center;
-}
-
-.agent-chat-empty h1 {
-  margin: 0;
-  font-size: clamp(22px, 5cqi, 30px);
-  font-weight: 400;
-  line-height: 1.2;
-  letter-spacing: -0.025em;
-  text-wrap: balance;
-}
-
-.agent-chat-starters {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-}
-
-.agent-chat-starters button {
-  padding: 6px 12px;
-  border: 1px solid var(--chat-line);
-  border-radius: 999px;
-  background: transparent;
-}
-
-.agent-chat-pane .agent-chat-starters button {
-  color: var(--chat-secondary);
-}
-
-.agent-chat-starters button:hover:not(:disabled) {
-  background: var(--chat-hover);
-}
-
-.agent-chat-starters button:disabled {
-  opacity: 0.5;
-}
-
 /* User message */
 .agent-chat-user {
   display: flex;
@@ -1006,6 +961,70 @@
 
 .agent-chat-thumb-x:hover {
   background: color-mix(in srgb, var(--fg) 18%, var(--chat-solid));
+}
+
+/* Attached files */
+.agent-chat-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-chat-composer-card > .agent-chat-files {
+  max-height: 124px;
+  padding: 12px 14px 0;
+  overflow-y: auto;
+}
+
+.agent-chat-user > .agent-chat-files {
+  justify-content: flex-end;
+  max-width: 80%;
+  margin-bottom: 6px;
+}
+
+.agent-chat-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(260px, 100%);
+  height: 40px;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--chat-line);
+  border-radius: 10px;
+  background: var(--chat-raised);
+}
+
+.agent-chat-file.is-removable {
+  padding-right: 6px;
+}
+
+.agent-chat-file.is-pending {
+  color: var(--chat-muted);
+}
+
+.agent-chat-file-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.agent-chat-file-text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-chat-file-text > span {
+  font-size: 13px;
+}
+
+.agent-chat-file-text > small {
+  font-size: 11px;
+  color: var(--chat-muted);
 }
 
 .agent-chat-queue-thumb {

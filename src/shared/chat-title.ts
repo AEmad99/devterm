@@ -6,15 +6,15 @@ const FILLER =
 
 /**
  * Short title taken from the prompt itself. Shown until the agent has written a
- * real one, and kept when it can't.
+ * real one, and kept when it can't. `fileName` names a message without text.
  */
-export function quickTitle(prompt: string): string {
+export function quickTitle(prompt: string, fileName?: string): string {
   const flat = prompt
     .replace(/```[\s\S]*?(?:```|$)/g, ' ')
     .replace(/^\s*\/(?=[a-z])/i, '')
     .replace(/\s+/g, ' ')
     .trim()
-  if (!flat) return prompt.trim() ? 'Code snippet' : 'Attached image'
+  if (!flat) return prompt.trim() ? 'Code snippet' : (fileName ?? 'Attached image')
   const body = flat.replace(FILLER, '') || flat
   const sentence = /^.{8,}?[.?!;](?=\s|$)/.exec(body)?.[0] ?? body
   let title = sentence.replace(/[\s.,;:!?]+$/, '') || body

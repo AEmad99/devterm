@@ -515,6 +515,22 @@ export interface AgentChatImage {
   thumb: string
 }
 
+/** Files cross IPC and SSH whole, so larger ones belong in the transfer queue. */
+export const MAX_CHAT_FILE_BYTES = 50 * 1024 * 1024
+export const MAX_CHAT_FILES = 10
+
+/** A file from this computer attached to a chat message. */
+export interface AgentChatFile {
+  /** Id returned by `agentChat.saveFile`, or the path of a file used in place. */
+  id: string
+  name: string
+  /** Bytes; unset for folders. */
+  size?: number
+  /** Local sessions only: the original, which the agent opens where it is. */
+  path?: string
+  isDir?: boolean
+}
+
 export type AgentChatToolStatus = 'running' | 'completed' | 'error'
 
 export type AgentChatPart =
@@ -540,6 +556,7 @@ export interface AgentChatMessage {
   model?: string
   mentions?: AgentChatMention[]
   images?: AgentChatImage[]
+  files?: AgentChatFile[]
   parts: AgentChatPart[]
   status?: 'streaming' | 'done' | 'aborted' | 'error'
 }
@@ -619,6 +636,7 @@ export interface AgentChatSendOpts {
   prompt: string
   mentions?: AgentChatMention[]
   images?: AgentChatImage[]
+  files?: AgentChatFile[]
   preferences?: AgentPreferences
   model?: string
   effort?: AgentEffort
@@ -1252,6 +1270,7 @@ export const IPC = {
   agentChatCompact: 'agent-chat:compact',
   agentChatSaveImage: 'agent-chat:save-image',
   agentChatReadImage: 'agent-chat:read-image',
+  agentChatSaveFile: 'agent-chat:save-file',
 
   // Local-only process telemetry (no analytics or network reporting).
   performanceSnapshot: 'performance:snapshot',
@@ -1665,7 +1684,9 @@ export interface DevTermApi {
     saveImage(data: Uint8Array): Promise<string>
     /** Full-size image as a data URL, or null when it has been removed. */
     readImage(id: string): Promise<string | null>
-    /** Local path of a file dropped from the OS, or '' when it has none. */
+    /** Store a copy of a file for a message and return its id. */
+    saveFile(name: string, data: Uint8Array): Promise<string>
+    /** Local path of a file from the OS, or '' when it has none. */
     pathForFile(file: File): string
   }
   performance: {
