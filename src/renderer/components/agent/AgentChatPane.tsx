@@ -1052,6 +1052,23 @@ export default function AgentChatPane({
     [dispatch]
   )
 
+  /** Send a queued prompt ahead of the rest, stopping the current reply if there is one. */
+  const sendQueuedNow = useCallback(
+    (item: QueuedPrompt) => {
+      if (!running) {
+        void sendQueued(item)
+        return
+      }
+      setQueue((prev) => [
+        { ...item, urgent: true, failed: false },
+        ...prev.filter((q) => q.id !== item.id)
+      ])
+      stopReply()
+      textareaRef.current?.focus()
+    },
+    [running, sendQueued, stopReply]
+  )
+
   // Send the next queued prompt once a turn finishes cleanly. After Stop or an
   // error the queue waits for the operator.
   const lastStatus = chatState?.messages[chatState.messages.length - 1]?.status
@@ -1326,16 +1343,15 @@ export default function AgentChatPane({
                     {item.text ||
                       (item.images.length === 1 ? 'Image' : `${item.images.length} images`)}
                   </span>
-                  {!running && !flushing && (
-                    <button
-                      type="button"
-                      className="agent-chat-btn is-ghost"
-                      disabled={hostClosed}
-                      onClick={() => void sendQueued(item)}
-                    >
-                      Send now
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="agent-chat-btn is-ghost"
+                    title={running ? 'Stop the reply and send this message now' : undefined}
+                    disabled={hostClosed || flushing}
+                    onClick={() => sendQueuedNow(item)}
+                  >
+                    Send now
+                  </button>
                   <button
                     type="button"
                     className="agent-chat-icon-btn"
@@ -1525,16 +1541,23 @@ export default function AgentChatPane({
                       </svg>
                     </button>
                   )}
+                  {running && hasContent && (
+                    <button
+                      type="button"
+                      className="agent-chat-btn is-ghost"
+                      title="Stop the reply and send now (Ctrl+Enter)"
+                      disabled={!canSend}
+                      onClick={() => void handleSend(undefined, true)}
+                    >
+                      Send now
+                    </button>
+                  )}
                   {(!running || hasContent) && (
                     <button
                       type="button"
                       className="agent-chat-send"
                       disabled={!canSend}
-                      title={
-                        running
-                          ? 'Queue message (Enter). Ctrl+Enter stops the reply and sends now.'
-                          : 'Send (Enter)'
-                      }
+                      title={running ? 'Queue message (Enter)' : 'Send (Enter)'}
                       aria-label={running ? 'Queue message' : 'Send message'}
                       onClick={() => void handleSend()}
                     >
