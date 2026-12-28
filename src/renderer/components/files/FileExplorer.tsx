@@ -11,7 +11,9 @@ import { filterFileEntries, sortFileEntries } from '../../lib/file-sort'
 import { useEscapeKey } from '../../lib/useEscapeKey'
 import { AtSign } from 'lucide-react'
 import { useSettings } from '../../store/settings'
-import { setAgentUiMode } from '../../lib/agent-ui'
+import { agentSurface } from '../../store/custom-agents'
+import { toast } from '../../store/toasts'
+import { agentKindLabel, setAgentUiMode } from '../../lib/agent-ui'
 import { pushChatMention } from '../../lib/chat-mentions'
 import {
   IconLocal,
@@ -384,6 +386,14 @@ export default function FileExplorer() {
             }
             const mentionPath = rel.replace(/\\/g, '/') || sel.name
             const settings = useSettings.getState()
+            const kind = active?.agentKind ?? settings.agentKind
+            if (agentSurface(kind) !== 'chat') {
+              toast(
+                `${agentKindLabel(kind)} has no chat view, so files can't be mentioned in it.`,
+                'err'
+              )
+              return
+            }
             if ((settings.agentPreferences.surfaceMode ?? 'chat') !== 'chat') {
               settings.setAgentPreferences({ surfaceMode: 'chat' })
             }

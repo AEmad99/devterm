@@ -5,13 +5,13 @@ import type { Session } from '../../store/sessions'
 import { useSessions } from '../../store/sessions'
 import { useSettings } from '../../store/settings'
 import {
-  AGENT_KIND_MENU,
   agentKindGlyph,
   agentKindLabel,
   restartAgent,
   setAgentUiMode,
   stopAgent
 } from '../../lib/agent-ui'
+import { runsOnlyOnHost, useAgentKindMenu } from '../../store/custom-agents'
 import { agentKindIcon } from '../../lib/agent-icons'
 import { useEscapeKey } from '../../lib/useEscapeKey'
 import Tooltip from '../common/Tooltip'
@@ -54,7 +54,9 @@ export default function PaneAgentControls({ session }: { session: Session }) {
   const kind = session.agentKind ?? settingsKind
   const execMode: AgentExecutionMode =
     session.kind === 'remote'
-      ? (session.agentExecutionMode ?? remoteDefaultMode ?? 'local-bridge')
+      ? runsOnlyOnHost(kind)
+        ? 'remote-native'
+        : (session.agentExecutionMode ?? remoteDefaultMode ?? 'local-bridge')
       : 'local-bridge'
   const agentUiMode = session.agentUiMode
   const agentAlive = !!agentUiMode
@@ -263,6 +265,7 @@ function KindMenu({
   onClose: () => void
 }) {
   const menuRef = useRef<HTMLDivElement>(null)
+  const kindMenu = useAgentKindMenu()
   useEscapeKey(onClose)
 
   useEffect(() => {
@@ -293,6 +296,12 @@ function KindMenu({
             role="menuitemradio"
             aria-checked={execMode === 'local-bridge'}
             className={`pane-agent-menu-item${execMode === 'local-bridge' ? ' is-selected' : ''}`}
+            disabled={runsOnlyOnHost(selected)}
+            title={
+              runsOnlyOnHost(selected)
+                ? 'Add DevTerm tools arguments to this agent in Settings first'
+                : undefined
+            }
             onClick={() => onPickExecMode('local-bridge')}
           >
             <span className="pane-agent-menu-name">Local MCP bridge</span>
@@ -308,7 +317,7 @@ function KindMenu({
           </button>
         </div>
       )}
-      {AGENT_KIND_MENU.map((group) => (
+      {kindMenu.map((group) => (
         <div key={group.group} className="pane-agent-menu-group">
           <div className="pane-agent-menu-label">{group.group}</div>
           {group.kinds.map((k) => (

@@ -1,7 +1,7 @@
 import { spawn } from 'child_process'
 import type { HostContext } from '@shared/types'
 import type { SSHManager } from '../../ssh/manager'
-import { shQuote } from '../../utils/shell-quote'
+import { shQuote, shQuoteWord } from '../../utils/shell-quote'
 import { posixArgsByUser } from '../full-access'
 
 export interface ChatProcessHandle {
@@ -222,6 +222,8 @@ export function buildRemoteChatShellCommand(opts: {
   cwd?: string
   bin: string
   fallbackBin?: string
+  /** Arguments of the operator's own start command; they come before `args`. */
+  prefix?: string[]
   args: string[]
   /** Used instead of `args` when the SSH user is root (POSIX hosts). */
   rootArgs?: string[]
@@ -241,7 +243,7 @@ export function buildRemoteChatShellCommand(opts: {
         `Set-Location -LiteralPath ${psQuote(opts.cwd.trim())} -ErrorAction SilentlyContinue;`
       )
     }
-    const argList = opts.args.map(psQuote).join(' ')
+    const argList = [...(opts.prefix ?? []), ...opts.args].map(psQuote).join(' ')
     const binCheck = opts.fallbackBin
       ? `$cmd = Get-Command ${psQuote(opts.bin)} -ErrorAction SilentlyContinue; if (-not $cmd) { $cmd = Get-Command ${psQuote(opts.fallbackBin)} -ErrorAction SilentlyContinue };`
       : `$cmd = Get-Command ${psQuote(opts.bin)} -ErrorAction SilentlyContinue;`
@@ -254,7 +256,10 @@ export function buildRemoteChatShellCommand(opts: {
     return `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encoded}`
   }
 
-  const quotedArgs = opts.rootArgs ? '"$@"' : opts.args.map(shQuote).join(' ')
+  const quotedArgs = [
+    ...(opts.prefix ?? []).map(shQuoteWord),
+    ...(opts.rootArgs ? ['"$@"'] : opts.args.map(shQuote))
+  ].join(' ')
   const lines: string[] = [
     'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$HOME/.opencode/bin:$HOME/.grok/bin:$HOME/.pi/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
     'if [ -d "$HOME/.nvm/versions/node" ]; then _dt_nvm=$(ls -1d "$HOME/.nvm/versions/node"/*/bin 2>/dev/null | sort -V | tail -n 1); [ -n "$_dt_nvm" ] && export PATH="$_dt_nvm:$PATH"; fi'
@@ -277,8 +282,8 @@ export function buildRemoteChatShellCommand(opts: {
     )
   } else {
     lines.push(
-      `if ! command -v ${shQuote(opts.bin)} >/dev/null 2>&1; then printf '[DevTerm] %s is not installed on this remote host.\\n' ${shQuote(opts.bin)} >&2; exit 127; fi`,
-      quotedArgs ? `exec ${shQuote(opts.bin)} ${quotedArgs}` : `exec ${shQuote(opts.bin)}`
+      `if ! command -v ${shQuoteWord(opts.bin)} >/dev/null 2>&1; then printf '[DevTerm] %s is not installed on this remote host.\\n' ${shQuoteWord(opts.bin)} >&2; exit 127; fi`,
+      quotedArgs ? `exec ${shQuoteWord(opts.bin)} ${quotedArgs}` : `exec ${shQuoteWord(opts.bin)}`
     )
   }
 

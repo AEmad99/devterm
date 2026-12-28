@@ -243,6 +243,45 @@ does before running anything that changes state.
 }
 
 /**
+ * AGENTS.md for a custom agent that works on an SSH host from this computer.
+ * DevTerm can't turn off the CLI's own tools or know its MCP name prefix.
+ */
+export function buildCustomAgentMd(context: HostContext, airGapped: boolean, cwd?: string): string {
+  return `# Connected host: ${context.hostname}
+
+You are operating on ${hostIntro(context)} through the \`devterm\` MCP server.
+
+- Host: \`${context.hostname}\`
+- OS: ${osLabel(context)}
+- Details: ${context.detail || '(unknown)'}
+
+## How to act on this host
+Use the \`devterm\` MCP tools. They run on THIS host over the existing SSH
+connection. Your CLI may show their names with a prefix.
+- \`run_command\` — run a shell command here.
+- \`read_file\` / \`write_file\` / \`list_dir\` — files on this host.
+- \`get_host_context\` — re-read these facts.
+
+Your **built-in** shell and file tools run on the operator's own computer, NOT on
+this host. Do not use them for host work, and do not \`ssh\` to the host yourself.
+
+${browserToolsSection()}
+
+${workingDirSection(cwd)}${windowsRemoteSection(context)}${
+    airGapped
+      ? `## ⚠ AIR-GAPPED HOST — NO INTERNET
+This host has **no outbound internet**. Never install or download from the
+internet; use the local mirrors only, and say so if something isn't mirrored.
+
+`
+      : ''
+  }## Safety
+The operator is not asked before a tool runs. Explain what a command does before
+running anything that changes state.
+`
+}
+
+/**
  * Per-session CLAUDE.md describing the host so the Claude CLI steers itself.
  * Same intent as {@link buildAgentsMd}, but the Claude CLI keeps its built-in
  * Read/Write/Edit tools enabled (scoped via --allowedTools); those act on the

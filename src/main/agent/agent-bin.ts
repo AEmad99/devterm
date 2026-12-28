@@ -1,5 +1,6 @@
 import { statSync } from 'fs'
-import type { AgentKind } from '@shared/types'
+import { isCustomAgentKind, type AgentKind } from '@shared/types'
+import { customAgentName } from './agent-profiles'
 import { resolvePiBin } from './launch'
 import { resolveClaudeBin } from './claude-launch'
 import { resolveOpencodeBin } from './opencode-launch'
@@ -11,7 +12,8 @@ import { resolveMuseBin } from './muse-launch'
 import { resolveCursorBin } from './cursor-launch'
 import { agentCliCommand } from './resolve-cli'
 
-function agentBinLabel(kind: AgentKind): string {
+export function agentBinLabel(kind: AgentKind): string {
+  if (isCustomAgentKind(kind)) return customAgentName(kind)
   switch (kind) {
     case 'devterm':
       return 'DevTerm Agent'
@@ -63,6 +65,9 @@ export async function resolveAgentBin(kind: AgentKind): Promise<string | undefin
       return resolveMuseBin()
     case 'cursor':
       return resolveCursorBin()
+    default:
+      // Custom agents start through `agent-start.ts`.
+      return undefined
   }
 }
 

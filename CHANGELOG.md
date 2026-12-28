@@ -5,6 +5,11 @@ at the top. Dates are ISO `YYYY-MM-DD`.
 
 ## Unreleased
 
+### Added
+
+- **Add your own agents.** Settings → DevTerm Agent → Custom Agents takes a name, a start command, and optional environment variables, chat command, and update command. The agent then appears in the agent menus next to the built-in ones, on this computer and on SSH hosts. Agents that support the Agent Client Protocol can use the Chat view; others open in the CLI view. The same card changes how a built-in external agent starts, for example through a wrapper. Variable values are stored with your system's encryption where it is available, and custom agents are not part of a settings export. To give the agent DevTerm's browser tools in the CLI view, and to let it work on an SSH host from this computer, add the option it uses for MCP servers under DevTerm tools arguments, for example `--mcp-config {mcp-config}`.
+- **Update agent CLIs from inside DevTerm.** Settings → DevTerm Agent → Agent Updates shows the installed and latest version of Claude, Pi, OpenCode, Kimi, Grok, Codex, Antigravity, Muse Code, and Cursor on this computer. Update one, or all at once. Each update runs the agent's own updater, and if it fails you see what it reported. Agents installed on SSH hosts are not covered. A custom agent is updated with the update command you gave it.
+
 ### Fixed
 
 - **The copy buttons in agent chat work again.** Copying a message, a code block, or a file path said "Copied" but left the clipboard unchanged. A copy that fails now says so. The copy buttons in Settings had the same problem.

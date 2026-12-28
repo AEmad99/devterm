@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { AgentKind, ConfirmRequest } from '@shared/types'
+import type { AgentKind, BuiltinAgentKind, ConfirmRequest } from '@shared/types'
+import { isCustomAgentKind } from '@shared/types'
+import { customAgentName } from '../../store/custom-agents'
 import { useSessions } from '../../store/sessions'
 import { useSettings } from '../../store/settings'
 
 const SNOOZE_MS = 5 * 60 * 1000
 
-const AGENT_DISPLAY: Record<AgentKind, string> = {
+const AGENT_DISPLAY: Record<BuiltinAgentKind, string> = {
   devterm: 'DevTerm Agent',
   claude: 'Claude',
   pi: 'Pi',
@@ -19,7 +21,9 @@ const AGENT_DISPLAY: Record<AgentKind, string> = {
 }
 
 function agentName(kind: AgentKind | undefined): string {
-  return kind ? (AGENT_DISPLAY[kind] ?? 'The agent') : 'The agent'
+  if (!kind) return 'The agent'
+  if (isCustomAgentKind(kind)) return customAgentName(kind)
+  return AGENT_DISPLAY[kind] ?? 'The agent'
 }
 
 /**

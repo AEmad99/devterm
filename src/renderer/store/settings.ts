@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { isBuiltinAgentKind, isCustomAgentKind } from '@shared/types'
 import type {
   AgentKind,
   AgentPreferences,
@@ -301,18 +302,7 @@ const DEFAULTS: AppSettings = {
 const STORAGE_KEY = 'devterm.settings.v1'
 
 function isAgentKind(value: unknown): value is AgentKind {
-  return (
-    value === 'devterm' ||
-    value === 'claude' ||
-    value === 'pi' ||
-    value === 'opencode' ||
-    value === 'kimi' ||
-    value === 'grok' ||
-    value === 'codex' ||
-    value === 'antigravity' ||
-    value === 'muse' ||
-    value === 'cursor'
-  )
+  return isBuiltinAgentKind(value) || isCustomAgentKind(value)
 }
 
 function load(): AppSettings {

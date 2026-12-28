@@ -33,6 +33,7 @@ import {
 } from 'lucide-react'
 import { MAX_CHAT_IMAGES } from '@shared/types'
 import { quickTitle } from '@shared/chat-title'
+import { runsOnlyOnHost } from '../../store/custom-agents'
 import type {
   AgentChatCatalog,
   AgentChatEvent,
@@ -248,13 +249,17 @@ export default function AgentChatPane({
     ? 'local-bridge'
     : selectedKind === 'devterm'
       ? 'local-bridge'
-      : (sessionAgentExecMode ??
-        (prefs.remoteExecutionMode === 'local-bridge' ? 'local-bridge' : 'remote-native'))
+      : runsOnlyOnHost(selectedKind)
+        ? 'remote-native'
+        : (sessionAgentExecMode ??
+          (prefs.remoteExecutionMode === 'local-bridge' ? 'local-bridge' : 'remote-native'))
 
   const [execMode, setExecMode] = useState<AgentExecutionMode>(resolvedExecMode)
   useEffect(() => {
     if (isLocal || selectedKind === 'devterm') {
       setExecMode('local-bridge')
+    } else if (runsOnlyOnHost(selectedKind)) {
+      setExecMode('remote-native')
     } else if (sessionAgentExecMode) {
       setExecMode(sessionAgentExecMode)
     }
@@ -831,6 +836,12 @@ export default function AgentChatPane({
     persistAgentKind(next)
     if (mirrorToStore) setAgentUi(sessionId, { kind: next })
     if (next === 'devterm') setExecMode('local-bridge')
+    else if (!isLocal && runsOnlyOnHost(selectedKind) && !runsOnlyOnHost(next)) {
+      setExecMode(
+        sessionAgentExecMode ??
+          (prefs.remoteExecutionMode === 'local-bridge' ? 'local-bridge' : 'remote-native')
+      )
+    }
   }
 
   const handleExecModeChange = useCallback(
@@ -1580,8 +1591,13 @@ export default function AgentChatPane({
                 <MenuItem
                   icon={<Laptop size={15} />}
                   label="This computer"
-                  description="Reaches the host through DevTerm"
+                  description={
+                    runsOnlyOnHost(selectedKind)
+                      ? 'Needs DevTerm tools arguments in Settings'
+                      : 'Reaches the host through DevTerm'
+                  }
                   checked={execMode === 'local-bridge'}
+                  disabled={runsOnlyOnHost(selectedKind)}
                   onSelect={() => handleExecModeChange('local-bridge')}
                 />
               </PopoverMenu>

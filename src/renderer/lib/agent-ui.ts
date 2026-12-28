@@ -1,3 +1,4 @@
+import { isCustomAgentKind } from '@shared/types'
 import type {
   AgentEffort,
   AgentExecutionMode,
@@ -8,6 +9,7 @@ import type {
 } from '@shared/types'
 import { useSessions } from '../store/sessions'
 import { useSettings } from '../store/settings'
+import { customAgentName, runsOnlyOnHost } from '../store/custom-agents'
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
@@ -79,7 +81,8 @@ export async function ensureAgent(opts: {
     kind: opts.kind,
     policyMode: mode,
     ptyId: result.ptyId,
-    executionMode: result.executionMode ?? executionMode
+    // An agent without a choice must not change the one made for others.
+    executionMode: runsOnlyOnHost(opts.kind) ? undefined : (result.executionMode ?? executionMode)
   })
   return result
 }
@@ -224,6 +227,7 @@ export async function setAgentUiMode(
 }
 
 export function agentKindLabel(kind: AgentKind): string {
+  if (isCustomAgentKind(kind)) return customAgentName(kind)
   switch (kind) {
     case 'devterm':
       return 'DevTerm Agent'
@@ -250,6 +254,7 @@ export function agentKindLabel(kind: AgentKind): string {
 
 /** Compact 1–2 letter mark for the tab-strip kind picker. */
 export function agentKindGlyph(kind: AgentKind): string {
+  if (isCustomAgentKind(kind)) return [...customAgentName(kind)][0].toUpperCase()
   switch (kind) {
     case 'devterm':
       return 'DT'
@@ -273,11 +278,3 @@ export function agentKindGlyph(kind: AgentKind): string {
       return 'π'
   }
 }
-
-export const AGENT_KIND_MENU: { group: string; kinds: AgentKind[] }[] = [
-  { group: 'Built in', kinds: ['devterm'] },
-  {
-    group: 'External CLI',
-    kinds: ['claude', 'pi', 'opencode', 'kimi', 'grok', 'codex', 'antigravity', 'muse', 'cursor']
-  }
-]

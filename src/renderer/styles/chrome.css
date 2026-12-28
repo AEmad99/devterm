@@ -1375,6 +1375,8 @@ button.status-cell.status-toggle[aria-pressed='true'] {
 }
 .pane-agent-menu {
   position: fixed;
+  max-height: calc(100vh - 100px);
+  overflow-y: auto;
   z-index: 80;
   width: 196px;
   padding: 6px;

@@ -342,12 +342,15 @@ export class AcpClient {
     }) => Promise<ChatProcessHandle> | ChatProcessHandle,
     opts: {
       cwd: string
-      mcpServers?: Array<{
-        name: string
-        type?: 'http'
-        url: string
-        headers?: Array<{ name: string; value: string }>
-      }>
+      mcpServers?: Array<
+        | {
+            name: string
+            type?: 'http'
+            url: string
+            headers?: Array<{ name: string; value: string }>
+          }
+        | { name: string; command: string; args: string[]; env: [] }
+      >
       model?: string
       effort?: string
     }

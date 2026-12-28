@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { describe, it } from 'node:test'
-import type { AgentKind } from '@shared/types'
+import type { AgentKind, BuiltinAgentKind } from '@shared/types'
 import { buildStreamJsonSpec } from './chat/manager'
 import { autoApprovalOption, posixArgsByUser } from './full-access'
 import { buildRemoteNativeAgentCommand } from './remote-native'
@@ -18,7 +18,7 @@ describe('agent full access', () => {
   })
 
   it('starts every CLI on a remote host without approvals', () => {
-    const expected: Partial<Record<AgentKind, string>> = {
+    const expected: Partial<Record<BuiltinAgentKind, string>> = {
       claude: '--dangerously-skip-permissions',
       codex: '--dangerously-bypass-approvals-and-sandbox',
       opencode: 'OPENCODE_PERMISSION=',

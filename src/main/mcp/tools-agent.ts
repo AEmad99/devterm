@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { isCustomAgentKind } from '@shared/types'
+import { customAgentName } from '../agent/agent-profiles'
 import type {
   AgentDelegateResult,
   AgentEffort,
@@ -52,6 +54,7 @@ function cliLabel(kind: AgentKind): string {
   if (kind === 'devterm') return 'DevTerm Agent'
   if (kind === 'muse') return 'Muse Code'
   if (kind === 'cursor') return 'Cursor'
+  if (isCustomAgentKind(kind)) return customAgentName(kind)
   return kind[0].toUpperCase() + kind.slice(1)
 }
 

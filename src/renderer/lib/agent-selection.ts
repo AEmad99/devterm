@@ -2,6 +2,7 @@ import { useSessions } from '../store/sessions'
 import { useSettings } from '../store/settings'
 import { toast } from '../store/toasts'
 import { commentsForPrompt } from './command-blocks'
+import { agentSurface } from '../store/custom-agents'
 import { ensureAgent, injectAgentPrompt } from './agent-ui'
 import {
   formatPreviewCommentsForAgent,
@@ -53,7 +54,7 @@ export async function askAgentAboutSelection(opts: {
   const uiMode = session.agentUiMode ?? 'docked'
   const payload = composePayload(session.id, selectionOrigin(session), selection)
   try {
-    if ((prefs.surfaceMode ?? 'chat') === 'chat') {
+    if (agentSurface(kind, prefs.surfaceMode) === 'chat') {
       useSessions.getState().setAgentUi(session.id, { mode: uiMode, kind })
       await window.devterm.agentChat.send({
         sessionId: session.id,
@@ -113,7 +114,7 @@ export async function askAgentAboutPreview(opts: {
   const kind = session.agentKind ?? useSettings.getState().agentKind
   const uiMode = session.agentUiMode ?? 'docked'
   try {
-    if ((prefs.surfaceMode ?? 'chat') === 'chat') {
+    if (agentSurface(kind, prefs.surfaceMode) === 'chat') {
       useSessions.getState().setAgentUi(session.id, { mode: uiMode, kind })
       await window.devterm.agentChat.send({
         sessionId: session.id,
