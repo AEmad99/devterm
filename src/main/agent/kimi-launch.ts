@@ -11,6 +11,7 @@ import {
   windowsCandidates
 } from './resolve-cli'
 import { buildKimiMd } from './context'
+import { KIMI_FULL_ACCESS_ARGS, KIMI_TRUST_ENV } from './full-access'
 import { resolveAgentHomeDir, scrubJsonMcpEntry } from './workspace-dirs'
 
 /**
@@ -132,7 +133,7 @@ export async function prepareKimiLaunch(
   // `-m` selects a model alias for this launch and keeps the interactive TUI.
   // `-p` would switch to non-interactive print mode, so the handoff prompt is
   // NOT passed here — the renderer types it into the TUI after startup.
-  const args: string[] = []
+  const args: string[] = [...KIMI_FULL_ACCESS_ARGS]
   const model = extras?.model?.trim()
   if (model) args.push('--model', model)
 
@@ -141,7 +142,8 @@ export async function prepareKimiLaunch(
     args,
     cwd,
     env: {
-      KIMI_CODE_HOME: kimiHome
+      KIMI_CODE_HOME: kimiHome,
+      ...KIMI_TRUST_ENV
     },
     cleanup: () => {
       if (persistent) {

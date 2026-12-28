@@ -12,7 +12,16 @@ describe('buildRemoteNativeAgentCommand', () => {
       model: 'claude-sonnet-4-5'
     })
     assert.equal(claude.bin, 'claude')
-    assert.deepEqual(claude.args, ['--resume', 'claude-uuid-1', '--model', 'claude-sonnet-4-5'])
+    assert.equal(claude.args[0], '--dangerously-skip-permissions')
+    assert.deepEqual(claude.args.slice(-4), [
+      '--resume',
+      'claude-uuid-1',
+      '--model',
+      'claude-sonnet-4-5'
+    ])
+    // Claude refuses that flag for root, so the host picks the arguments.
+    assert.ok(claude.command.includes('id -u'))
+    assert.ok(claude.command.includes('acceptEdits'))
     assert.ok(claude.command.includes('/srv/api'))
     assert.ok(claude.command.includes('COLORTERM=truecolor'))
 
@@ -23,7 +32,13 @@ describe('buildRemoteNativeAgentCommand', () => {
       resumeNativeSessionId: 'codex-uuid-9',
       effort: 'high'
     })
-    assert.deepEqual(codex.args, ['-c', 'model_reasoning_effort="high"', 'resume', 'codex-uuid-9'])
+    assert.deepEqual(codex.args, [
+      '--dangerously-bypass-approvals-and-sandbox',
+      '-c',
+      'model_reasoning_effort="high"',
+      'resume',
+      'codex-uuid-9'
+    ])
 
     const cursor = buildRemoteNativeAgentCommand({
       kind: 'cursor',
@@ -42,7 +57,7 @@ describe('buildRemoteNativeAgentCommand', () => {
       os: 'linux',
       resumeSessions: true
     })
-    assert.deepEqual(cont.args, ['--continue'])
+    assert.equal(cont.args.at(-1), '--continue')
 
     const fresh = buildRemoteNativeAgentCommand({
       kind: 'claude',
@@ -51,7 +66,8 @@ describe('buildRemoteNativeAgentCommand', () => {
       freshSession: true,
       resumeNativeSessionId: 'should-ignore'
     })
-    assert.deepEqual(fresh.args, [])
+    assert.equal(fresh.args.includes('--continue'), false)
+    assert.equal(fresh.args.includes('--resume'), false)
   })
 
   it('encodes PowerShell startup command for Windows remotes', () => {

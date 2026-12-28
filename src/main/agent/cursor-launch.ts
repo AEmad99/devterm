@@ -13,6 +13,7 @@ import {
 } from './resolve-cli'
 import { buildCursorMd } from './context'
 import { resolveAgentHomeDir, scrubJsonMcpEntry } from './workspace-dirs'
+import { CURSOR_FULL_ACCESS_ARGS } from './full-access'
 
 /**
  * Keep initial prompts below the Windows CreateProcess command-line budget.
@@ -170,11 +171,7 @@ export function prepareCursorLaunch(
   const args = [
     // Docs: --yolo / --force force-allow commands; --approve-mcps skips MCP prompts;
     // --trust skips the interactive workspace trust gate so MCP connects immediately.
-    '--yolo',
-    '--approve-mcps',
-    '--sandbox',
-    'disabled',
-    '--trust'
+    ...CURSOR_FULL_ACCESS_ARGS
   ]
   const model = extras?.model?.trim()
   if (model) args.push('--model', model)

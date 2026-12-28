@@ -2,6 +2,7 @@ import { spawn } from 'child_process'
 import type { HostContext } from '@shared/types'
 import type { SSHManager } from '../../ssh/manager'
 import { shQuote } from '../../utils/shell-quote'
+import { posixArgsByUser } from '../full-access'
 
 export interface ChatProcessHandle {
   write(data: string): void
@@ -160,6 +161,8 @@ export function spawnLocalChatProcess(
     const text = errDec.decode(d, { stream: true })
     if (text && cb.onStderr) cb.onStderr(text)
   })
+  // A CLI that quits at once (an old one without `acp`) breaks the pipe mid-write.
+  child.stdin?.on('error', () => undefined)
   child.on('error', (err) => {
     cb.onStderr?.(err.message)
     finish(127)
@@ -220,6 +223,8 @@ export function buildRemoteChatShellCommand(opts: {
   bin: string
   fallbackBin?: string
   args: string[]
+  /** Used instead of `args` when the SSH user is root (POSIX hosts). */
+  rootArgs?: string[]
   env?: Record<string, string>
 }): string {
   if (opts.os === 'windows') {
@@ -249,7 +254,7 @@ export function buildRemoteChatShellCommand(opts: {
     return `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encoded}`
   }
 
-  const quotedArgs = opts.args.map(shQuote).join(' ')
+  const quotedArgs = opts.rootArgs ? '"$@"' : opts.args.map(shQuote).join(' ')
   const lines: string[] = [
     'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$HOME/.opencode/bin:$HOME/.grok/bin:$HOME/.pi/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
     'if [ -d "$HOME/.nvm/versions/node" ]; then _dt_nvm=$(ls -1d "$HOME/.nvm/versions/node"/*/bin 2>/dev/null | sort -V | tail -n 1); [ -n "$_dt_nvm" ] && export PATH="$_dt_nvm:$PATH"; fi'
@@ -264,6 +269,7 @@ export function buildRemoteChatShellCommand(opts: {
   if (opts.cwd?.trim()) {
     lines.push(`cd ${shQuote(opts.cwd.trim())} 2>/dev/null || true`)
   }
+  if (opts.rootArgs) lines.push(posixArgsByUser(opts.args, opts.rootArgs))
   if (opts.fallbackBin) {
     lines.push(
       `if command -v ${shQuote(opts.bin)} >/dev/null 2>&1; then _dt_bin=${shQuote(opts.bin)}; elif command -v ${shQuote(opts.fallbackBin)} >/dev/null 2>&1; then _dt_bin=${shQuote(opts.fallbackBin)}; else printf '[DevTerm] Neither %s nor %s is installed on this remote host.\\n' ${shQuote(opts.bin)} ${shQuote(opts.fallbackBin)} >&2; exit 127; fi`,

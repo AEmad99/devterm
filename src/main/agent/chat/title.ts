@@ -186,3 +186,8 @@ export function titleArgs(
       return null
   }
 }
+
+/** Overrides the chat's own full access, for CLIs that take it from the environment. */
+export function titleEnv(kind: AgentKind): Record<string, string> | undefined {
+  return kind === 'opencode' ? { OPENCODE_PERMISSION: '{"*":"deny"}' } : undefined
+}

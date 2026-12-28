@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { prepareClaudeLaunch } from './claude-launch'
 import { codexReasoningEffort, prepareCodexLaunch } from './codex-launch'
+import { localClaudeAccessArgs } from './full-access'
 import { prepareOpencodeLaunch } from './opencode-launch'
 
 const bridge = { url: 'http://127.0.0.1:12345/mcp', token: 'tok', port: 12345 }
@@ -21,8 +22,10 @@ describe('fallback native local launches', () => {
     })
     try {
       assert.equal(spec.cwd, project)
-      assert.equal(spec.args.includes('Bash'), true)
-      assert.equal(spec.args.includes('mcp__devterm__*'), true)
+      for (const arg of localClaudeAccessArgs()) assert.ok(spec.args.includes(arg), arg)
+      assert.equal(spec.args.includes('--disallowedTools'), false)
+      const settings = readFileSync(spec.args[spec.args.indexOf('--settings') + 1], 'utf8')
+      assert.equal(JSON.parse(settings).skipDangerousModePermissionPrompt, true)
       assert.equal(spec.args.includes('--append-system-prompt'), true)
       assert.equal(spec.args.includes('--mcp-config'), true)
       assert.equal(spec.args[spec.args.indexOf('--model') + 1], 'claude-sonnet')
@@ -42,10 +45,7 @@ describe('fallback native local launches', () => {
     })
     try {
       assert.equal(spec.cwd, project)
-      assert.deepEqual(
-        spec.args.slice(spec.args.indexOf('--sandbox'), spec.args.indexOf('--sandbox') + 2),
-        ['--sandbox', 'workspace-write']
-      )
+      assert.deepEqual(spec.args, ['--dangerously-bypass-approvals-and-sandbox'])
       assert.match(spec.env.CODEX_HOME ?? '', /codex-home/)
     } finally {
       spec.cleanup()

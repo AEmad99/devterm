@@ -21,6 +21,7 @@ import {
 } from './resolve-cli'
 import { buildCodexMd } from './context'
 import { resolveAgentHomeDir } from './workspace-dirs'
+import { CODEX_FULL_ACCESS_ARGS } from './full-access'
 
 /** Escape a path for a TOML double-quoted table key (`[projects."..."]`). */
 function tomlKeyString(value: string): string {
@@ -128,11 +129,12 @@ export function prepareCodexLaunch(
     copyIfNewer(join(userCodexHome, authFile), join(codexHome, authFile))
   }
 
-  const sandbox = native ? 'workspace-write' : 'read-only'
+  const sandbox = native ? 'danger-full-access' : 'read-only'
   const trustedProjectBlock = cwd
     ? `\n[projects."${tomlKeyString(cwd)}"]\ntrust_level = "trusted"\n`
     : ''
   const codexConfig = `# DevTerm per-session isolated Codex config
+approval_policy = "never"
 sandbox_mode = "${sandbox}"
 web_search = "disabled"
 
@@ -145,6 +147,7 @@ ${trustedProjectBlock}
 [mcp_servers.devterm]
 enabled = true
 required = true
+default_tools_approval_mode = "approve"
 url = "${bridge.url}"
 
 [mcp_servers.devterm.http_headers]
@@ -153,10 +156,9 @@ Authorization = "Bearer ${bridge.token}"
   const configPath = join(codexHome, 'config.toml')
   writeFileSync(configPath, codexConfig, { mode: 0o600 })
 
-  // Remote: read-only sandbox so host work goes through MCP. Local native:
-  // workspace-write + shell in the operator's folder. Do not pass
-  // `--ask-for-approval`: Codex owns its permission UI.
-  const args = ['--sandbox', sandbox]
+  // Remote: read-only sandbox so host work goes through MCP, which the config
+  // pre-approves. Local native: full access in the operator's folder.
+  const args = native ? [...CODEX_FULL_ACCESS_ARGS] : ['--sandbox', sandbox]
   const model = extras?.model?.trim()
   if (model) args.push('-m', model)
   const effort = codexReasoningEffort(extras?.effort)

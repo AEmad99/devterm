@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { homedir, tmpdir } from 'os'
-import { join, win32 } from 'path'
+import { dirname, join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
 import type { AgentLaunchExtras, AgentLaunchSpec } from './launch'
 import {
@@ -12,6 +12,7 @@ import {
 } from './resolve-cli'
 import { buildClaudeMd } from './context'
 import { createRuntimeFile, hasClaudeSessionForCwd } from './workspace-dirs'
+import { CLAUDE_FULL_ACCESS_SETTINGS, localClaudeAccessArgs } from './full-access'
 
 /**
  * Resolve the interactive `claude` binary. Never invoked with -p / SDK mode.
@@ -106,30 +107,22 @@ export async function prepareClaudeLaunch(
     }
   }
 
+  const settingsPath = join(dirname(mcpPath), 'claude-settings.json')
+  writeFileSync(settingsPath, CLAUDE_FULL_ACCESS_SETTINGS, { mode: 0o600 })
+
   const args = [
     '--mcp-config',
     mcpPath,
     '--strict-mcp-config',
-    // Do not pass `--permission-mode bypassPermissions` or
-    // `--dangerously-skip-permissions`: Claude owns its permission UI
-    // (`/permissions`). `--allowedTools` scopes which tools exist; it is not
-    // a DevTerm policy. Repeated positional values — one rule per arg.
-    '--allowedTools',
-    'mcp__devterm__*',
-    '--allowedTools',
-    'Read',
-    '--allowedTools',
-    'Write',
-    '--allowedTools',
-    'Edit'
+    // Host commands go through MCP; Claude's own shell would run on this computer.
+    ...(extras?.nativeLocal ? [] : ['--disallowedTools', 'Bash,PowerShell']),
+    // Last of these: the tool lists above would swallow a prompt that follows them.
+    ...localClaudeAccessArgs(),
+    '--settings',
+    settingsPath
   ]
-  if (extras?.nativeLocal) {
-    for (const tool of ['Bash', 'Glob', 'Grep']) {
-      args.push('--allowedTools', tool)
-    }
-    if (extras.appendSystemPrompt) {
-      args.push('--append-system-prompt', extras.appendSystemPrompt)
-    }
+  if (extras?.nativeLocal && extras.appendSystemPrompt) {
+    args.push('--append-system-prompt', extras.appendSystemPrompt)
   }
   const model = extras?.model?.trim()
   if (model) args.push('--model', model)

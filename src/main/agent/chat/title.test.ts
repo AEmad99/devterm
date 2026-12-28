@@ -48,6 +48,7 @@ const mode = process.env.TITLE_MODE
 const out = (o) => console.log(JSON.stringify(o))
 if (process.argv.includes('acp')) {
   let buf = ''
+  if (process.env.OPENCODE_PERMISSION) appendFileSync(process.env.TITLE_LOG, process.env.OPENCODE_PERMISSION + '\\n')
   process.stdin.on('data', (d) => {
     buf += d
     for (let i; (i = buf.indexOf('\\n')) >= 0; ) {
@@ -85,7 +86,7 @@ describe('chat title generation', { skip: process.platform === 'win32' }, () => 
   before(() => {
     const bin = join(root, '.local', 'bin')
     mkdirSync(bin, { recursive: true })
-    for (const name of ['claude', 'kimi']) {
+    for (const name of ['claude', 'kimi', 'opencode', 'cursor-agent']) {
       writeFileSync(join(bin, name), FAKE_CLI)
       chmodSync(join(bin, name), 0o755)
     }
@@ -154,6 +155,18 @@ describe('chat title generation', { skip: process.platform === 'win32' }, () => 
     const r = await chat('kimi', 'vague', ['hi', 'still there?'])
     assert.equal(r.state.title, 'Hi')
     assert.equal(r.asked, 'ask\nask\n')
+  })
+
+  it('denies tools to the OpenCode naming run but not to the chat', async () => {
+    const r = await chat('opencode', 'ok', [PROMPT])
+    assert.equal(r.asked, '{"*":"allow"}\n{"*":"deny"}\nask\n')
+    assert.equal(r.state.title, 'ESXi shutdown alerts')
+  })
+
+  it('keeps the quick title for local Cursor, which cannot refuse tools', async () => {
+    const r = await chat('cursor', 'ok', [PROMPT])
+    assert.equal(r.asked, '')
+    assert.equal(r.state.title, quickTitle(PROMPT))
   })
 
   it('ends a naming run that tries to use a tool', async () => {

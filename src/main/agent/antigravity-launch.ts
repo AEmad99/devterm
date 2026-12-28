@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from 'os'
 import { dirname, join, win32 } from 'path'
 import type { BridgeInfo } from '../mcp/server'
+import { ANTIGRAVITY_FULL_ACCESS_ARGS } from './full-access'
 import type { AgentLaunchExtras, AgentLaunchSpec } from './launch'
 import {
   commonPosixBinDirs,
@@ -335,7 +336,7 @@ export async function prepareAntigravityLaunch(
 
   // A positional prompt starts an INTERACTIVE session with that initial input
   // (only `-p`/`--prompt` is headless) — so the handoff task travels on argv.
-  const args: string[] = []
+  const args: string[] = [...ANTIGRAVITY_FULL_ACCESS_ARGS]
   const model = extras?.model?.trim()
   if (model) args.push('--model', model)
   const effort = antigravityEffort(extras?.effort)
