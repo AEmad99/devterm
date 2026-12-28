@@ -34,6 +34,14 @@ function commandWords(kind: AgentKind, chat: boolean): string[] {
   return splitCommand(profile.chatCommand)
 }
 
+/**
+ * A custom agent without tool arguments has no way to reach a host from this
+ * computer, so on SSH hosts it can only run there.
+ */
+export function runsOnlyOnHost(kind: AgentKind): boolean {
+  return isCustomAgentKind(kind) && !agentProfiles().get(kind)?.toolArgs
+}
+
 /** Find the program of a start command on this computer. */
 export async function resolveCommandBin(word: string): Promise<string | undefined> {
   if (!isBinPath(word)) {

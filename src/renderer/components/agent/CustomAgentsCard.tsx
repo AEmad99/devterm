@@ -49,6 +49,7 @@ function AgentForm({
   const [name, setName] = useState(initial?.name ?? '')
   const [command, setCommand] = useState(initial?.command ?? '')
   const [chatCommand, setChatCommand] = useState(initial?.chatCommand ?? '')
+  const [toolArgs, setToolArgs] = useState(initial?.toolArgs ?? '')
   const [updateCommand, setUpdateCommand] = useState(initial?.updateCommand ?? '')
   const [onHosts, setOnHosts] = useState(initial?.onHosts ?? false)
   const [env, setEnv] = useState<EnvRow[]>(
@@ -73,6 +74,7 @@ function AgentForm({
         name,
         command,
         chatCommand,
+        toolArgs,
         updateCommand,
         onHosts,
         env: env
@@ -144,7 +146,7 @@ function AgentForm({
       </label>
       <p className="settings-hint" id={`${id}-command`}>
         {isCustom
-          ? 'Program and arguments. Use quotes around a path with spaces. On SSH hosts the same command runs on the host.'
+          ? 'Program and arguments. Use quotes around a path with spaces. To run it on an SSH host, install the program there too.'
           : `Replaces the ${agentKindLabel(target)} program. DevTerm adds its usual arguments after it, so it must accept them.`}
       </p>
       {isCustom && (
@@ -166,6 +168,26 @@ function AgentForm({
             Turns on the Chat view for agents that support the Agent Client Protocol (ACP). DevTerm
             approves the agent&apos;s permission requests there, as it does for the other agents.
             Without it the agent opens in its own terminal view.
+          </p>
+          <label className="settings-row-grid">
+            <span className="settings-label">DevTerm tools arguments (optional)</span>
+            <span className="settings-control">
+              <input
+                className="text-input"
+                value={toolArgs}
+                placeholder="--mcp-config {mcp-config}"
+                spellCheck={false}
+                aria-describedby={`${id}-tools`}
+                onChange={(e) => setToolArgs(e.target.value)}
+              />
+            </span>
+          </label>
+          <p className="settings-hint" id={`${id}-tools`}>
+            Gives the agent DevTerm&apos;s browser tools in the CLI view, and lets it work on SSH
+            hosts from this computer. Enter the option the agent uses to add an MCP server, with{' '}
+            <code>{'{mcp-config}'}</code> for a config file or <code>{'{mcp-command}'}</code> for a
+            server command. In an SSH session, the agent&apos;s own shell and file tools still act
+            on this computer.
           </p>
           <label className="settings-row-grid">
             <span className="settings-label">Update command (optional)</span>

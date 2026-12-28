@@ -141,6 +141,15 @@ export class AgentProfileStore {
       next.name = name
       const chatCommand = checkCommand('The chat command', text(input.chatCommand))
       if (chatCommand) next.chatCommand = chatCommand
+      const toolArgs = text(input.toolArgs).trim()
+      if (toolArgs) {
+        if (/[\r\n]/.test(toolArgs)) throw new Error('The tool arguments must be a single line.')
+        splitCommand(toolArgs)
+        if (!/\{mcp-(config|command)\}/.test(toolArgs)) {
+          throw new Error('The tool arguments must contain {mcp-config} or {mcp-command}.')
+        }
+        next.toolArgs = toolArgs
+      }
       const updateCommand = text(input.updateCommand).trim()
       if (updateCommand) next.updateCommand = updateCommand
     } else if (!command && Object.keys(env).length === 0) {
@@ -181,6 +190,7 @@ export class AgentProfileStore {
           ...(raw.name ? { name: text(raw.name) } : {}),
           command: text(raw.command),
           ...(raw.chatCommand ? { chatCommand: text(raw.chatCommand) } : {}),
+          ...(raw.toolArgs ? { toolArgs: text(raw.toolArgs) } : {}),
           ...(raw.updateCommand ? { updateCommand: text(raw.updateCommand) } : {}),
           onHosts: raw.onHosts === true,
           env: Object.fromEntries(env)

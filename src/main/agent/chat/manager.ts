@@ -47,7 +47,7 @@ import {
   resolveLocalSpawnCwd,
   type AgentLaunchExtras
 } from '../launch'
-import { buildLocalNativeMd, localBrowserToolPrefix } from '../context'
+import { buildCustomAgentMd, buildLocalNativeMd, localBrowserToolPrefix } from '../context'
 import { buildClaudeMd, prepareClaudeLaunch } from '../claude-launch'
 import { buildCodexMd, codexReasoningEffort, prepareCodexLaunch } from '../codex-launch'
 import { buildOpencodeMd, prepareOpencodeLaunch } from '../opencode-launch'
@@ -61,7 +61,8 @@ import { buildGrokMd, normalizeGrokEffort, prepareGrokLaunch } from '../grok-lau
 import { buildKimiMd, prepareKimiLaunch } from '../kimi-launch'
 import { buildMuseMd, museReasoningEffort, prepareMuseLaunch } from '../muse-launch'
 import { agentBinLabel } from '../agent-bin'
-import { resolveLocalStart, resolveRemoteStart } from '../agent-start'
+import { resolveLocalStart, resolveRemoteStart, runsOnlyOnHost } from '../agent-start'
+import { prepareCustomLaunch } from '../custom-launch'
 import { resolveAgentWorkspaceDir } from '../workspace-dirs'
 import {
   ANTIGRAVITY_FULL_ACCESS_ARGS,
@@ -475,7 +476,7 @@ export class AgentChatManager {
     const executionMode: AgentExecutionMode =
       sessionKind === 'local' || kind === 'devterm'
         ? 'local-bridge'
-        : isCustomAgentKind(kind)
+        : runsOnlyOnHost(kind)
           ? 'remote-native'
           : (opts.executionMode ?? rt?.executionMode ?? 'remote-native')
     const cwd = opts.cwd?.trim() || rt?.cwd || this.cwds.get(sessionId)
@@ -839,7 +840,7 @@ export class AgentChatManager {
       ? 'local-bridge'
       : opts.kind === 'devterm'
         ? 'local-bridge'
-        : isCustom
+        : runsOnlyOnHost(opts.kind)
           ? 'remote-native'
           : (opts.executionMode ?? opts.preferences?.remoteExecutionMode ?? 'remote-native')
     const cwd = opts.cwd?.trim() || this.cwds.get(opts.sessionId)
@@ -1668,24 +1669,35 @@ export class AgentChatManager {
         const info = await this.ensureMcpBridge(rt, opts, context)
         const extras = this.buildLocalLaunchExtras(rt, opts, context, desiredModel, desiredEffort)
         // Prepare isolated per-CLI config/home/AGENTS.md so ACP inherits MCP & briefing rules too.
-        // A custom agent has no config DevTerm knows; it only gets the ACP server list.
-        const prep = isCustom
-          ? { bin: '', cwd: extras.spawnCwd ?? resolveLocalSpawnCwd(rt.cwd), env: {} }
-          : await this.replaceLaunchFiles(rt, () =>
-              this.prepareLocalConfigSpec(rt.kind, context, info, extras)
+        // A custom agent has no config DevTerm knows. It gets the tools over stdio, the
+        // one MCP transport that ACP requires of every agent.
+        const custom = isCustom
+          ? await this.replaceLaunchFiles(rt, () =>
+              prepareCustomLaunch(undefined, buildCustomAgentMd(context, false, rt.cwd), info, {
+                ...extras,
+                dataRoot: this.deps.dataRoot
+              })
             )
+          : undefined
+        const prep =
+          custom ??
+          (await this.replaceLaunchFiles(rt, () =>
+            this.prepareLocalConfigSpec(rt.kind, context, info, extras)
+          ))
         const { bin, prefix, env } = await resolveLocalStart(
           rt.kind,
           { bin: prep.bin, env: { ...remoteEnvFor(rt.kind), ...prep.env } },
           { chat: true }
         )
         const mcpServers = [
-          {
-            name: 'devterm',
-            type: 'http' as const,
-            url: info.url,
-            headers: [{ name: 'Authorization', value: `Bearer ${info.token}` }]
-          }
+          custom
+            ? { name: 'devterm', ...custom.server, env: [] as [] }
+            : {
+                name: 'devterm',
+                type: 'http' as const,
+                url: info.url,
+                headers: [{ name: 'Authorization', value: `Bearer ${info.token}` }]
+              }
         ]
         const spawnWith = (extraEnv?: Record<string, string>) => (cb: ChatProcessCallbacks) =>
           spawnLocalChatProcess(
@@ -1705,7 +1717,6 @@ export class AgentChatManager {
         await connect(spawnWith(), {
           cwd: prep.cwd,
           mcpServers,
-          mcpIfSupported: isCustom,
           model: desiredModel,
           effort: desiredEffort
         })

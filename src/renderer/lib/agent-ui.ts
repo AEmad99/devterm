@@ -9,7 +9,7 @@ import type {
 } from '@shared/types'
 import { useSessions } from '../store/sessions'
 import { useSettings } from '../store/settings'
-import { customAgentName } from '../store/custom-agents'
+import { customAgentName, runsOnlyOnHost } from '../store/custom-agents'
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
@@ -81,8 +81,8 @@ export async function ensureAgent(opts: {
     kind: opts.kind,
     policyMode: mode,
     ptyId: result.ptyId,
-    // Custom agents have no choice here; keep the one made for other agents.
-    executionMode: isCustomAgentKind(opts.kind) ? undefined : (result.executionMode ?? executionMode)
+    // An agent without a choice must not change the one made for others.
+    executionMode: runsOnlyOnHost(opts.kind) ? undefined : (result.executionMode ?? executionMode)
   })
   return result
 }

@@ -41,6 +41,11 @@ export function customAgentName(kind: AgentKind): string {
   return customAgent(kind)?.name ?? 'Custom agent'
 }
 
+/** True for a custom agent that can't use DevTerm's tools, so on SSH it only runs on the host. */
+export function runsOnlyOnHost(kind: AgentKind): boolean {
+  return isCustomAgentKind(kind) && !customAgent(kind)?.toolArgs
+}
+
 export interface AgentKindGroup {
   group: string
   kinds: AgentKind[]

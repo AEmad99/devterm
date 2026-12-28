@@ -342,14 +342,15 @@ export class AcpClient {
     }) => Promise<ChatProcessHandle> | ChatProcessHandle,
     opts: {
       cwd: string
-      mcpServers?: Array<{
-        name: string
-        type?: 'http'
-        url: string
-        headers?: Array<{ name: string; value: string }>
-      }>
-      /** Leave `mcpServers` out unless the agent says it can use HTTP servers. */
-      mcpIfSupported?: boolean
+      mcpServers?: Array<
+        | {
+            name: string
+            type?: 'http'
+            url: string
+            headers?: Array<{ name: string; value: string }>
+          }
+        | { name: string; command: string; args: string[]; env: [] }
+      >
       model?: string
       effort?: string
     }
@@ -387,10 +388,6 @@ export class AcpClient {
     this.acceptsImages =
       asObj(asObj(initRes?.agentCapabilities)?.promptCapabilities)?.image === true
 
-    const acceptsMcp =
-      !opts.mcpIfSupported ||
-      asObj(asObj(initRes?.agentCapabilities)?.mcpCapabilities)?.http === true
-
     const authMethodIds: string[] = Array.isArray(initRes?.authMethods)
       ? initRes.authMethods.map((m) => asStr(asObj(m)?.id)?.trim() || '').filter(Boolean)
       : []
@@ -420,7 +417,7 @@ export class AcpClient {
           'session/new',
           {
             cwd: opts.cwd,
-            mcpServers: acceptsMcp ? (opts.mcpServers ?? []) : []
+            mcpServers: opts.mcpServers ?? []
           },
           15_000
         )

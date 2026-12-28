@@ -416,6 +416,11 @@ export interface AgentProfile {
   command: string
   /** Custom agents only: starts the agent as an ACP server for the chat view. */
   chatCommand?: string
+  /**
+   * Custom agents only: arguments that connect DevTerm's MCP server, with
+   * `{mcp-config}` or `{mcp-command}` where its path goes.
+   */
+  toolArgs?: string
   /** Custom agents only: shell command that updates the agent. */
   updateCommand?: string
   /** Built-in: use this on SSH hosts too. Custom: send the variables to SSH hosts. */

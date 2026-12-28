@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { isCustomAgentKind } from '@shared/types'
 import type { AgentExecutionMode, AgentKind, AgentUiMode } from '@shared/types'
 import type { Session } from '../../store/sessions'
 import { useSessions } from '../../store/sessions'
@@ -12,7 +11,7 @@ import {
   setAgentUiMode,
   stopAgent
 } from '../../lib/agent-ui'
-import { useAgentKindMenu } from '../../store/custom-agents'
+import { runsOnlyOnHost, useAgentKindMenu } from '../../store/custom-agents'
 import { agentKindIcon } from '../../lib/agent-icons'
 import { useEscapeKey } from '../../lib/useEscapeKey'
 import Tooltip from '../common/Tooltip'
@@ -55,7 +54,7 @@ export default function PaneAgentControls({ session }: { session: Session }) {
   const kind = session.agentKind ?? settingsKind
   const execMode: AgentExecutionMode =
     session.kind === 'remote'
-      ? isCustomAgentKind(kind)
+      ? runsOnlyOnHost(kind)
         ? 'remote-native'
         : (session.agentExecutionMode ?? remoteDefaultMode ?? 'local-bridge')
       : 'local-bridge'
@@ -297,8 +296,12 @@ function KindMenu({
             role="menuitemradio"
             aria-checked={execMode === 'local-bridge'}
             className={`pane-agent-menu-item${execMode === 'local-bridge' ? ' is-selected' : ''}`}
-            disabled={isCustomAgentKind(selected)}
-            title={isCustomAgentKind(selected) ? 'Not available for custom agents' : undefined}
+            disabled={runsOnlyOnHost(selected)}
+            title={
+              runsOnlyOnHost(selected)
+                ? 'Add DevTerm tools arguments to this agent in Settings first'
+                : undefined
+            }
             onClick={() => onPickExecMode('local-bridge')}
           >
             <span className="pane-agent-menu-name">Local MCP bridge</span>

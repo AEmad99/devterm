@@ -47,10 +47,12 @@ import {
 import { resolveAgentWorkspaceDir, sweepStaleRuntimeFiles } from '../agent/workspace-dirs'
 import { fetchRemoteTranscriptContent, scanRemoteAgentSessions } from '../agent/remote-sessions'
 import { buildRemoteNativeAgentCommand } from '../agent/remote-native'
-import { buildLocalNativeMd, localBrowserToolPrefix } from '../agent/context'
+import { buildCustomAgentMd, buildLocalNativeMd, localBrowserToolPrefix } from '../agent/context'
 import { agentBinLabel, assertAgentBinAvailable, normalizeHandoffModel } from '../agent/agent-bin'
 import { AgentUpdater, isUpdatableAgent } from '../agent/updates'
-import { resolveLocalStart, resolveRemoteStart } from '../agent/agent-start'
+import { resolveLocalStart, resolveRemoteStart, runsOnlyOnHost } from '../agent/agent-start'
+import { agentProfiles } from '../agent/agent-profiles'
+import { prepareCustomLaunch } from '../agent/custom-launch'
 import { buildClaudeMd, prepareClaudeLaunch } from '../agent/claude-launch'
 import { buildKimiMd, prepareKimiLaunch } from '../agent/kimi-launch'
 import { buildOpencodeMd, prepareOpencodeLaunch } from '../agent/opencode-launch'
@@ -138,10 +140,10 @@ function saveFloatWindowState(win: BrowserWindow): void {
   }
 }
 
-/** Where the agent runs. A custom CLI has no DevTerm tools to reach a host with. */
+/** Where the agent runs. */
 function executionModeFor(opts: AgentOpenOpts): AgentExecutionMode {
   if (opts.sessionKind === 'local') return 'local-bridge'
-  if (isCustomAgentKind(opts.kind)) return 'remote-native'
+  if (runsOnlyOnHost(opts.kind)) return 'remote-native'
   return opts.executionMode ?? opts.preferences?.remoteExecutionMode ?? 'local-bridge'
 }
 
@@ -1037,6 +1039,7 @@ export function registerAgentIpc(
 
     const executionMode = executionModeFor(opts)
     const isCustom = isCustomAgentKind(opts.kind)
+    const toolArgs = agentProfiles().get(opts.kind)?.toolArgs
 
     // If the operator is resuming a session discovered on the remote host and
     // we haven't cached its transcript locally yet, hydrate it over SSH before
@@ -1192,8 +1195,8 @@ export function registerAgentIpc(
           activeStreams: 1
         }
         sendBridgeStatus(opts.sessionId, initialBridgeStatus)
-      } else if (isCustom) {
-        // No bridge: DevTerm doesn't know how this CLI takes MCP servers.
+      } else if (isCustom && !toolArgs) {
+        // No bridge: the operator didn't say how this CLI takes MCP servers.
         const start = await resolveLocalStart(opts.kind, { bin: '', env: {} })
         promptDelivered = false
         ptyId = pty.create(
@@ -1307,8 +1310,14 @@ export function registerAgentIpc(
           ...extras,
           approveProject: isLocal
         }
-        spec =
-          opts.kind === 'devterm'
+        spec = isCustom
+          ? prepareCustomLaunch(
+              toolArgs,
+              buildCustomAgentMd(context, airGapped, cwds.get(opts.sessionId)),
+              info,
+              { ...extras, dataRoot }
+            )
+          : opts.kind === 'devterm'
             ? await (async () => {
                 mkdirSync(piOpts.sessionDir, { recursive: true })
                 return prepareBuiltinAgentLaunch(remoteBriefing(buildAgentsMd), info, piOpts)
@@ -1363,7 +1372,7 @@ export function registerAgentIpc(
       const where =
         executionMode === 'remote-native'
           ? 'remote host CLI'
-          : isCustom
+          : isCustom && !toolArgs
             ? 'local CLI'
             : 'local MCP bridge'
       // Nothing is injected into a custom CLI, so don't claim it remembers.

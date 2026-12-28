@@ -21,7 +21,7 @@ import {
   type AttentionNotice
 } from '../../lib/attention'
 import { useBridgeActivity } from '../../lib/bridge-activity'
-import { agentSurface, useCustomAgents } from '../../store/custom-agents'
+import { agentSurface, runsOnlyOnHost, useCustomAgents } from '../../store/custom-agents'
 import { AGENT_BRIDGE_POLICY, agentKindLabel, injectAgentPrompt } from '../../lib/agent-ui'
 import { openAgentHistory, startFreshAgentSession } from '../../lib/agent-history-ui'
 import { createPromptInputCapture } from '../../lib/prompt-capture'
@@ -286,7 +286,7 @@ function AgentTerminalPane({
         ? `\x1b[90mRestarting ${label} agent...\x1b[0m\r\n`
         : isLocal
           ? `\x1b[90mStarting ${label} agent in ${localCwd || 'this folder'}...\x1b[0m\r\n`
-          : isCustom
+          : runsOnlyOnHost(kind)
             ? `\x1b[90mStarting ${label} on this host...\x1b[0m\r\n`
             : `\x1b[90mStarting ${label} agent bridged to this host...\x1b[0m\r\n`
     )
@@ -326,7 +326,7 @@ function AgentTerminalPane({
         const prefs = useSettings.getState().agentPreferences
         const requestedExecutionMode = isLocal
           ? 'local-bridge'
-          : isCustom
+          : runsOnlyOnHost(kind)
             ? 'remote-native'
             : (launch?.executionMode ??
               live?.agentExecutionMode ??
@@ -370,8 +370,8 @@ function AgentTerminalPane({
             kind,
             policyMode: mode,
             ptyId,
-            // Custom agents have no choice here; keep the one made for other agents.
-            executionMode: isCustom ? undefined : activeExecMode
+            // An agent without a choice must not change the one made for others.
+            executionMode: runsOnlyOnHost(kind) ? undefined : activeExecMode
           })
           setAgentExited(sessionId, false)
           useSessions.getState().setAgentStartError(sessionId, undefined)
@@ -406,12 +406,16 @@ function AgentTerminalPane({
           term.write(
             activeExecMode === 'remote-native'
               ? `\x1b[90mReattached to remote ${label} CLI on host.\x1b[0m\r\n`
-              : `\x1b[90mReattached to running ${label} agent${isCustom ? '' : ` (MCP: ${url || '…'})`}.\x1b[0m\r\n`
+              : `\x1b[90mReattached to running ${label} agent${isCustom && !url ? '' : ` (MCP: ${url || '…'})`}.\x1b[0m\r\n`
           )
         } else {
           const toolNote =
-            isCustom && isLocal
-              ? 'uses its own tools; DevTerm browser tools are not connected'
+            isCustom && activeExecMode === 'local-bridge'
+              ? !url
+                ? 'uses its own tools; DevTerm browser tools are not connected'
+                : isLocal
+                  ? 'its own tools; browser via MCP'
+                  : 'use the devterm MCP tools for host work; its own tools run on this computer'
               : activeExecMode === 'remote-native'
               ? 'running directly on remote host over SSH'
               : isLocal
@@ -442,7 +446,7 @@ function AgentTerminalPane({
               ? `\x1b[90mRemote host CLI: ${isCustom ? label : kind} (${toolNote})\x1b[0m\r\n`
               : isLocal
                 ? `\x1b[90m${toolNote}${url ? ` | browser MCP: ${url}` : ''}\x1b[0m\r\n`
-                : `\x1b[90mMCP bridge: ${url} | agent: ${kind} (${toolNote})\x1b[0m\r\n`
+                : `\x1b[90mMCP bridge: ${url} | agent: ${isCustom ? label : kind} (${toolNote})\x1b[0m\r\n`
           )
           if (opened.memoryHint) {
             term.write(`\x1b[90m${opened.memoryHint}\x1b[0m\r\n`)
