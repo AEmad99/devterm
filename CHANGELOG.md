@@ -3,17 +3,19 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
-## Unreleased
+## 1.16.0 — 2026-12-28
 
 ### Added
 
 - **Attach files to agent chat.** Choose **+ → Upload files or images**, drop files anywhere in the chat, or paste them with Ctrl+V. Each file shows as a card with its name and size. In a local session the agent opens the original file. In an SSH session DevTerm copies the file to `~/.devterm-chat-files` on the host, where the agent reads it. Copies older than 30 days are removed the next time you send a file to that host. A message can have up to 10 files, and copied files can be up to 50 MB each.
+- **Split an open file with the terminal.** A file can sit beside the terminal or beside another open file. **Split right** and **Split down** work from the file tab, the editor toolbar, and the same shortcuts used for terminals. The terminal keeps running underneath.
 - **Send now in agent chat.** While the agent is replying, a **Send now** button appears next to the queue button once you type, and on each queued message. It stops the current reply and sends that message at once. Enter still queues, and Ctrl+Enter still does the same as the button.
 - **Add your own agents.** Settings → DevTerm Agent → Custom Agents takes a name, a start command, and optional environment variables, chat command, and update command. The agent then appears in the agent menus next to the built-in ones, on this computer and on SSH hosts. Agents that support the Agent Client Protocol can use the Chat view; others open in the CLI view. The same card changes how a built-in external agent starts, for example through a wrapper. Variable values are stored with your system's encryption where it is available, and custom agents are not part of a settings export. To give the agent DevTerm's browser tools in the CLI view, and to let it work on an SSH host from this computer, add the option it uses for MCP servers under DevTerm tools arguments, for example `--mcp-config {mcp-config}`.
 - **Update agent CLIs from inside DevTerm.** Settings → DevTerm Agent → Agent Updates shows the installed and latest version of Claude, Pi, OpenCode, Kimi, Grok, Codex, Antigravity, Muse Code, and Cursor on this computer. Update one, or all at once. Each update runs the agent's own updater, and if it fails you see what it reported. Agents installed on SSH hosts are not covered. A custom agent is updated with the update command you gave it.
 
 ### Fixed
 
+- Going from an open file to a terminal and back keeps your place in the file and in its markdown preview.
 - **The copy buttons in agent chat work again.** Copying a message, a code block, or a file path said "Copied" but left the clipboard unchanged. A copy that fails now says so. The copy buttons in Settings had the same problem.
 
 ### Changed
