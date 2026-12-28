@@ -2,6 +2,7 @@ import ReactDOM from 'react-dom/client'
 import { useMemo, useState } from 'react'
 import type { AgentKind, PolicyMode } from '@shared/types'
 import { useSettings } from './store/settings'
+import { loadCustomAgents } from './store/custom-agents'
 import { applyTheme, getTheme } from './lib/themes'
 import { applyDensity } from './lib/density'
 import AgentPane from './components/agent/AgentPane'
@@ -117,12 +118,15 @@ function AgentFloatingApp() {
   )
 }
 
-ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
-  <ErrorBoundary
-    title="This agent window hit an error"
-    detail="The agent process keeps running. Restore this window to keep using it."
-    retryLabel="Restore this window"
-  >
-    <AgentFloatingApp />
-  </ErrorBoundary>
-)
+// Agent names and menus read the custom agents from the first paint on.
+void loadCustomAgents().then(() => {
+  ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
+    <ErrorBoundary
+      title="This agent window hit an error"
+      detail="The agent process keeps running. Restore this window to keep using it."
+      retryLabel="Restore this window"
+    >
+      <AgentFloatingApp />
+    </ErrorBoundary>
+  )
+})

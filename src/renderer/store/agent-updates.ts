@@ -1,11 +1,22 @@
 import { create } from 'zustand'
-import type { AgentUpdateInfo, AgentUpdateResult, ExternalAgentKind } from '@shared/types'
-import { AGENT_KIND_MENU, agentKindLabel } from '../lib/agent-ui'
+import {
+  EXTERNAL_AGENT_KINDS,
+  isCustomAgentKind,
+  type AgentProfile,
+  type AgentUpdateInfo,
+  type AgentUpdateResult
+} from '@shared/types'
+import { agentKindLabel } from '../lib/agent-ui'
+import { useCustomAgents } from './custom-agents'
 import { toast } from './toasts'
 
-export const EXTERNAL_AGENTS = AGENT_KIND_MENU.flatMap((g) => g.kinds).filter(
-  (k): k is ExternalAgentKind => k !== 'devterm'
-)
+type UpdateKind = AgentUpdateInfo['kind']
+
+/** The external CLIs, then the custom agents that have an update command. */
+export function updatableAgents(profiles: readonly AgentProfile[]): UpdateKind[] {
+  const custom = profiles.filter((p) => isCustomAgentKind(p.kind) && p.updateCommand)
+  return [...EXTERNAL_AGENT_KINDS, ...custom.map((p) => p.kind)]
+}
 
 export interface AgentUpdateRow {
   info?: AgentUpdateInfo
@@ -17,21 +28,21 @@ export interface AgentUpdateRow {
 }
 
 interface AgentUpdatesState {
-  rows: Partial<Record<ExternalAgentKind, AgentUpdateRow>>
+  rows: Partial<Record<UpdateKind, AgentUpdateRow>>
   checkAll: (force?: boolean) => Promise<void>
-  update: (kind: ExternalAgentKind) => Promise<void>
+  update: (kind: UpdateKind) => Promise<void>
 }
 
 /** Outside the Settings dialog, so an update keeps its state when that closes. */
 export const useAgentUpdates = create<AgentUpdatesState>((set, get) => {
-  const patch = (kind: ExternalAgentKind, next: Partial<AgentUpdateRow>) =>
+  const patch = (kind: UpdateKind, next: Partial<AgentUpdateRow>) =>
     set((s) => ({ rows: { ...s.rows, [kind]: { ...s.rows[kind], ...next } } }))
 
   return {
     rows: {},
     checkAll: async (force = false) => {
       await Promise.all(
-        EXTERNAL_AGENTS.map(async (kind) => {
+        updatableAgents(useCustomAgents.getState().profiles).map(async (kind) => {
           const row = get().rows[kind]
           if (row?.updating || row?.checking) return
           patch(kind, { checking: true, error: undefined, ...(force ? { result: undefined } : {}) })
@@ -55,6 +66,7 @@ export const useAgentUpdates = create<AgentUpdatesState>((set, get) => {
         const { info, ...result } = await window.devterm.agent.runUpdate(kind)
         patch(kind, { info, result })
         if (!result.ok) toast(`${label} update failed`, 'err')
+        else if (isCustomAgentKind(kind)) toast(`${label} update finished`, 'ok')
         else if (result.changed) toast(`${label} updated to ${info.version}`, 'ok')
       } catch (e) {
         patch(kind, { error: (e as Error).message || String(e) })

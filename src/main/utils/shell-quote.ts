@@ -19,6 +19,11 @@ export function shQuote(p: string): string {
   return `'${p.replace(/'/g, `'\\''`)}'`
 }
 
+/** Like `shQuote`, but a leading `~/` still means the remote user's home folder. */
+export function shQuoteWord(word: string): string {
+  return word.startsWith('~/') ? `"$HOME"/${shQuote(word.slice(2))}` : shQuote(word)
+}
+
 /** A path looks like a POSIX absolute path (vs a Windows `C:\…` or `C:/…` path). */
 export function isPosixPath(p: string): boolean {
   return p.startsWith('/') && !/^[a-zA-Z]:\//.test(p)

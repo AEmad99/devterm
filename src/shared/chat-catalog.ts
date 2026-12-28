@@ -1,4 +1,10 @@
-import type { AgentChatModelOption, AgentChatSlashCommand, AgentKind } from './types'
+import { isCustomAgentKind } from './types'
+import type {
+  AgentChatModelOption,
+  AgentChatSlashCommand,
+  AgentKind,
+  BuiltinAgentKind
+} from './types'
 
 /**
  * Static Chat catalog shared by main and renderer. The composer paints these
@@ -60,7 +66,7 @@ export const BUILTIN_CHAT_COMMANDS: readonly AgentChatSlashCommand[] = [
   }
 ]
 
-const AGENT_DEFAULT_EFFORTS: Record<AgentKind, readonly string[]> = {
+const AGENT_DEFAULT_EFFORTS: Record<BuiltinAgentKind, readonly string[]> = {
   devterm: ['off', 'minimal', 'low', 'medium', 'high'],
   pi: ['off', 'minimal', 'low', 'medium', 'high'],
   claude: ['low', 'medium', 'high', 'max'],
@@ -73,7 +79,7 @@ const AGENT_DEFAULT_EFFORTS: Record<AgentKind, readonly string[]> = {
   cursor: ['low', 'medium', 'high']
 }
 
-const AGENT_DEFAULT_MODELS: Record<AgentKind, readonly AgentChatModelOption[]> = {
+const AGENT_DEFAULT_MODELS: Record<BuiltinAgentKind, readonly AgentChatModelOption[]> = {
   devterm: [],
   pi: [],
   claude: [
@@ -151,7 +157,7 @@ const AGENT_DEFAULT_MODELS: Record<AgentKind, readonly AgentChatModelOption[]> =
   ]
 }
 
-const AGENT_DEFAULT_COMMANDS: Record<AgentKind, readonly AgentChatSlashCommand[]> = {
+const AGENT_DEFAULT_COMMANDS: Record<BuiltinAgentKind, readonly AgentChatSlashCommand[]> = {
   devterm: [
     {
       name: 'plan',
@@ -327,15 +333,15 @@ const AGENT_DEFAULT_COMMANDS: Record<AgentKind, readonly AgentChatSlashCommand[]
 }
 
 export function getDefaultModels(kind: AgentKind): AgentChatModelOption[] {
-  return AGENT_DEFAULT_MODELS[kind].map((m) => ({ ...m }))
+  return isCustomAgentKind(kind) ? [] : AGENT_DEFAULT_MODELS[kind].map((m) => ({ ...m }))
 }
 
 export function getDefaultEfforts(kind: AgentKind): string[] {
-  return [...AGENT_DEFAULT_EFFORTS[kind]]
+  return isCustomAgentKind(kind) ? [] : [...AGENT_DEFAULT_EFFORTS[kind]]
 }
 
 export function getDefaultCommands(kind: AgentKind): AgentChatSlashCommand[] {
-  return [...AGENT_DEFAULT_COMMANDS[kind]]
+  return isCustomAgentKind(kind) ? [] : [...AGENT_DEFAULT_COMMANDS[kind]]
 }
 
 /** Merge live runtime-reported models ahead of fallback presets, deduplicated by id. */

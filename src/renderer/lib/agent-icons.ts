@@ -1,4 +1,5 @@
-import type { AgentKind } from '@shared/types'
+import { isCustomAgentKind } from '@shared/types'
+import type { AgentKind, BuiltinAgentKind } from '@shared/types'
 import devterm from '../assets/agents/devterm.svg'
 import claude from '../assets/agents/claude.svg'
 import pi from '../assets/agents/pi.svg'
@@ -19,7 +20,7 @@ import cursor from '../assets/agents/cursor.svg'
  * Monochrome marks are baked white for the dark UI; undefined kinds fall back
  * to the letter glyph in agent-ui.ts.
  */
-const AGENT_ICONS: Partial<Record<AgentKind, string>> = {
+const AGENT_ICONS: Partial<Record<BuiltinAgentKind, string>> = {
   devterm,
   claude,
   pi,
@@ -33,5 +34,5 @@ const AGENT_ICONS: Partial<Record<AgentKind, string>> = {
 }
 
 export function agentKindIcon(kind: AgentKind): string | undefined {
-  return AGENT_ICONS[kind]
+  return isCustomAgentKind(kind) ? undefined : AGENT_ICONS[kind]
 }

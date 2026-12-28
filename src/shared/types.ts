@@ -364,7 +364,7 @@ export type PolicyMode = 'read_only' | 'confirm' | 'full'
  * `--yolo --approve-mcps` and an isolated `.cursor/mcp.json` HTTP MCP entry.
  * Every agent reaches this host only through DevTerm's MCP bridge.
  */
-export type AgentKind =
+export type BuiltinAgentKind =
   | 'devterm'
   | 'claude'
   | 'pi'
@@ -376,12 +376,63 @@ export type AgentKind =
   | 'muse'
   | 'cursor'
 
+/** Id of an agent the operator added in Settings. */
+export type CustomAgentKind = `custom:${string}`
+
+export type AgentKind = BuiltinAgentKind | CustomAgentKind
+
 /** Agents that are separate CLIs on this computer (everything but the bundled one). */
-export type ExternalAgentKind = Exclude<AgentKind, 'devterm'>
+export type ExternalAgentKind = Exclude<BuiltinAgentKind, 'devterm'>
+
+export const EXTERNAL_AGENT_KINDS: readonly ExternalAgentKind[] = [
+  'claude',
+  'pi',
+  'opencode',
+  'kimi',
+  'grok',
+  'codex',
+  'antigravity',
+  'muse',
+  'cursor'
+]
+
+export function isBuiltinAgentKind(kind: unknown): kind is BuiltinAgentKind {
+  return kind === 'devterm' || EXTERNAL_AGENT_KINDS.includes(kind as ExternalAgentKind)
+}
+
+export function isCustomAgentKind(kind: unknown): kind is CustomAgentKind {
+  return typeof kind === 'string' && /^custom:[\w-]{1,64}$/.test(kind)
+}
+
+/**
+ * An agent the operator added, or a changed start command for a built-in CLI.
+ * Environment values never leave the main process; only their names do.
+ */
+export interface AgentProfile {
+  kind: ExternalAgentKind | CustomAgentKind
+  /** Custom agents only. */
+  name?: string
+  /** Program and arguments. Empty on a built-in CLI that only has variables. */
+  command: string
+  /** Custom agents only: starts the agent as an ACP server for the chat view. */
+  chatCommand?: string
+  /** Custom agents only: shell command that updates the agent. */
+  updateCommand?: string
+  /** Built-in: use this on SSH hosts too. Custom: send the variables to SSH hosts. */
+  onHosts: boolean
+  envNames: string[]
+}
+
+export interface AgentProfileInput extends Omit<AgentProfile, 'kind' | 'envNames'> {
+  /** Unset for a new custom agent. */
+  kind?: AgentProfile['kind']
+  /** A variable without a value keeps the one already saved. */
+  env: { name: string; value?: string }[]
+}
 
 /** Installed and latest version of one agent CLI on this computer. */
 export interface AgentUpdateInfo {
-  kind: ExternalAgentKind
+  kind: ExternalAgentKind | CustomAgentKind
   installed: boolean
   path?: string
   version?: string
@@ -1149,6 +1200,10 @@ export const IPC = {
   agentChooseSkill: 'agent:choose-skill',
   agentUpdateCheck: 'agent:update:check',
   agentUpdateRun: 'agent:update:run',
+  agentProfilesList: 'agent-profiles:list',
+  agentProfilesSave: 'agent-profiles:save',
+  agentProfilesRemove: 'agent-profiles:remove',
+  agentProfilesChanged: 'agent-profiles:changed',
   /** Renderer reports docked | floating | hidden for confirm routing + windows. */
   agentSetUiMode: 'agent:set-ui-mode',
   /**
@@ -1513,6 +1568,13 @@ export interface DevTermApi {
     /** Subscribe to fresh listings pushed when the watched directory changes. */
     onWatchEvent(watchId: string, cb: (listing: DirListing) => void): () => void
   }
+  /** Custom agents and changed start commands (Settings → DevTerm Agent). */
+  agentProfiles: {
+    list(): Promise<AgentProfile[]>
+    save(input: AgentProfileInput): Promise<AgentProfile>
+    remove(kind: AgentProfile['kind']): Promise<void>
+    onChange(cb: (profiles: AgentProfile[]) => void): () => void
+  }
   /**
    * Agent bridge: spawn interactive `pi` wired to the in-process MCP bridge.
    * (The legacy `transfer` namespace — the non-persistent TransferManager
@@ -1526,9 +1588,9 @@ export interface DevTermApi {
     capabilities(forceRefresh?: boolean): Promise<AgentCapabilities>
     chooseSkill(): Promise<AgentTrustedSkill | null>
     /** Installed and latest version of a local agent CLI. `force` skips the cache. */
-    checkUpdate(kind: ExternalAgentKind, force?: boolean): Promise<AgentUpdateInfo>
+    checkUpdate(kind: AgentUpdateInfo['kind'], force?: boolean): Promise<AgentUpdateInfo>
     /** Run the CLI's own updater on this computer and wait for it. */
-    runUpdate(kind: ExternalAgentKind): Promise<AgentUpdateResult>
+    runUpdate(kind: AgentUpdateInfo['kind']): Promise<AgentUpdateResult>
     close(sessionId: string): void
     /** Push the remote shell's live cwd so the agent's commands follow the operator's `cd`. */
     setCwd(sessionId: string, cwd: string): void

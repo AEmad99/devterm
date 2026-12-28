@@ -139,6 +139,7 @@ import { registerSshIpc } from './ipc/ssh'
 import { registerContextIpc } from './ipc/context'
 import { registerFileIpc } from './ipc/files'
 import { registerAgentIpc, type AgentController } from './ipc/agent'
+import { registerAgentProfilesIpc } from './ipc/agent-profiles'
 import { registerConnectionsIpc } from './ipc/connections'
 import { registerSessionRestoreIpc } from './ipc/session-restore'
 import { registerWorkspacesIpc } from './ipc/workspaces'
@@ -460,6 +461,7 @@ function registerIpc(): void {
   sshManager = registerSshIpc(() => mainWindow)
   fileController = registerFileIpc(sshManager, () => mainWindow)
   agentController = registerAgentIpc(sshManager, ptyManager, () => mainWindow)
+  registerAgentProfilesIpc()
   registerConnectionsIpc()
   registerSessionRestoreIpc()
   registerWorkspacesIpc()

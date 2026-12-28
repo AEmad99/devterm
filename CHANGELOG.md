@@ -7,7 +7,8 @@ at the top. Dates are ISO `YYYY-MM-DD`.
 
 ### Added
 
-- **Update agent CLIs from inside DevTerm.** Settings → DevTerm Agent → Agent Updates shows the installed and latest version of Claude, Pi, OpenCode, Kimi, Grok, Codex, Antigravity, Muse Code, and Cursor on this computer. Update one, or all at once. Each update runs the agent's own updater, and if it fails you see what it reported. Agents installed on SSH hosts are not covered.
+- **Add your own agents.** Settings → DevTerm Agent → Custom Agents takes a name, a start command, and optional environment variables, chat command, and update command. The agent then appears in the agent menus next to the built-in ones, on this computer and on SSH hosts. Agents that support the Agent Client Protocol can use the Chat view; others open in the CLI view. The same card changes how a built-in external agent starts, for example through a wrapper. Variable values are stored with your system's encryption where it is available, and custom agents are not part of a settings export. DevTerm's browser and host tools are not connected to custom agents in the CLI view.
+- **Update agent CLIs from inside DevTerm.** Settings → DevTerm Agent → Agent Updates shows the installed and latest version of Claude, Pi, OpenCode, Kimi, Grok, Codex, Antigravity, Muse Code, and Cursor on this computer. Update one, or all at once. Each update runs the agent's own updater, and if it fails you see what it reported. Agents installed on SSH hosts are not covered. A custom agent is updated with the update command you gave it.
 
 ## 1.15.0 — 2026-12-28
 

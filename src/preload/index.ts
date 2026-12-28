@@ -21,6 +21,7 @@ import {
   type AgentUiMode,
   type AgentWindowOpenOpts,
   type AgentBridgeStatus,
+  type AgentProfile,
   type AgentChatCatalog,
   type AgentChatEvent,
   type AgentChatSendOpts,
@@ -169,6 +170,12 @@ const api: DevTermApi = {
    * retired. The persistent `transfers` namespace below is the only
    * transfer entry point.
    */
+  agentProfiles: {
+    list: () => ipcRenderer.invoke(IPC.agentProfilesList),
+    save: (input) => ipcRenderer.invoke(IPC.agentProfilesSave, input),
+    remove: (kind) => ipcRenderer.invoke(IPC.agentProfilesRemove, kind),
+    onChange: (cb) => subscribe<AgentProfile[]>(IPC.agentProfilesChanged, cb)
+  },
   agent: {
     open: (opts: AgentOpenOpts): Promise<AgentOpenResult> =>
       ipcRenderer.invoke(IPC.agentOpen, opts),

@@ -1,7 +1,8 @@
 import { promises as fs } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
-import type { AgentChatSlashCommand, AgentKind, HostContext } from '@shared/types'
+import { isCustomAgentKind } from '@shared/types'
+import type { AgentChatSlashCommand, AgentKind, BuiltinAgentKind, HostContext } from '@shared/types'
 import type { SSHManager } from '../../ssh/manager'
 import { shQuote } from '../../utils/shell-quote'
 
@@ -33,34 +34,38 @@ interface CommandRoot {
 const SHARED_SKILL_DIRS = ['.agents/skills', '.claude/skills']
 
 /** Folders each CLI documents for user commands, listed per scope. */
-const COMMAND_DIRS: Record<AgentKind, { project: string[]; personal: string[]; skills: string[] }> =
-  {
-    devterm: { project: ['.pi/prompts'], personal: ['.pi/agent/prompts'], skills: ['.pi/skills'] },
-    pi: { project: ['.pi/prompts'], personal: ['.pi/agent/prompts'], skills: ['.pi/skills'] },
-    claude: { project: ['.claude/commands'], personal: ['.claude/commands'], skills: [] },
-    codex: { project: ['.codex/prompts'], personal: ['.codex/prompts'], skills: ['.codex/skills'] },
-    opencode: {
-      project: ['.opencode/command', '.opencode/commands'],
-      personal: ['.config/opencode/command', '.config/opencode/commands'],
-      skills: ['.opencode/skill', '.opencode/skills']
-    },
-    cursor: {
-      project: ['.cursor/commands'],
-      personal: ['.cursor/commands'],
-      skills: ['.cursor/skills']
-    },
-    antigravity: {
-      project: ['.agents/workflows', '.agent/workflows'],
-      personal: ['.gemini/antigravity/global_workflows'],
-      skills: ['.agent/skills']
-    },
-    kimi: { project: [], personal: [], skills: ['.kimi/skills'] },
-    grok: { project: [], personal: [], skills: ['.grok/skills'] },
-    muse: { project: [], personal: [], skills: ['.muse/skills'] }
-  }
+const COMMAND_DIRS: Record<
+  BuiltinAgentKind,
+  { project: string[]; personal: string[]; skills: string[] }
+> = {
+  devterm: { project: ['.pi/prompts'], personal: ['.pi/agent/prompts'], skills: ['.pi/skills'] },
+  pi: { project: ['.pi/prompts'], personal: ['.pi/agent/prompts'], skills: ['.pi/skills'] },
+  claude: { project: ['.claude/commands'], personal: ['.claude/commands'], skills: [] },
+  codex: { project: ['.codex/prompts'], personal: ['.codex/prompts'], skills: ['.codex/skills'] },
+  opencode: {
+    project: ['.opencode/command', '.opencode/commands'],
+    personal: ['.config/opencode/command', '.config/opencode/commands'],
+    skills: ['.opencode/skill', '.opencode/skills']
+  },
+  cursor: {
+    project: ['.cursor/commands'],
+    personal: ['.cursor/commands'],
+    skills: ['.cursor/skills']
+  },
+  antigravity: {
+    project: ['.agents/workflows', '.agent/workflows'],
+    personal: ['.gemini/antigravity/global_workflows'],
+    skills: ['.agent/skills']
+  },
+  kimi: { project: [], personal: [], skills: ['.kimi/skills'] },
+  grok: { project: [], personal: [], skills: ['.grok/skills'] },
+  muse: { project: [], personal: [], skills: ['.muse/skills'] }
+}
 
 export function commandRootsFor(kind: AgentKind, scopes: readonly Scope[]): CommandRoot[] {
-  const dirs = COMMAND_DIRS[kind]
+  const dirs = isCustomAgentKind(kind)
+    ? { project: [], personal: [], skills: [] }
+    : COMMAND_DIRS[kind]
   const roots: CommandRoot[] = []
   // Project roots first: a project command wins over a personal one with the same name.
   for (const scope of ['project', 'personal'] as const) {

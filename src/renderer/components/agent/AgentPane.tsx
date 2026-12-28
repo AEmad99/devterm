@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { isCustomAgentKind } from '@shared/types'
 import type {
   AgentBridgeStatus,
   AgentExecutionMode,
@@ -20,6 +21,7 @@ import {
   type AttentionNotice
 } from '../../lib/attention'
 import { useBridgeActivity } from '../../lib/bridge-activity'
+import { agentSurface, useCustomAgents } from '../../store/custom-agents'
 import { AGENT_BRIDGE_POLICY, agentKindLabel, injectAgentPrompt } from '../../lib/agent-ui'
 import { openAgentHistory, startFreshAgentSession } from '../../lib/agent-history-ui'
 import { createPromptInputCapture } from '../../lib/prompt-capture'
@@ -93,7 +95,10 @@ export interface AgentPaneProps {
  * a one-click toggle to the interactive PTY Terminal TUI (`CLI`).
  */
 export default function AgentPane(props: AgentPaneProps) {
-  const surfaceMode = useSettings((s) => s.agentPreferences.surfaceMode ?? 'chat')
+  const preferred = useSettings((s) => s.agentPreferences.surfaceMode)
+  // Re-render when a chat command is added or removed in Settings.
+  useCustomAgents((s) => s.profiles)
+  const surfaceMode = agentSurface(props.kind, preferred)
   const setAgentPreferences = useSettings((s) => s.setAgentPreferences)
 
   const handleSwitchSurface = (next: AgentSurfaceMode) => {
@@ -140,7 +145,9 @@ function AgentTerminalPane({
   toolbar,
   onSwitchSurface
 }: AgentPaneProps & { onSwitchSurface: (mode: AgentSurfaceMode) => void }) {
-  const label = agentKindLabel(kind).replace(/ Agent$/, '')
+  const isCustom = isCustomAgentKind(kind)
+  const hasChat = agentSurface(kind) === 'chat'
+  const label = isCustom ? agentKindLabel(kind) : agentKindLabel(kind).replace(/ Agent$/, '')
   const hostRef = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
   const tailRef = useRef<ReturnType<typeof keepTerminalFollowTail> | null>(null)
@@ -279,7 +286,9 @@ function AgentTerminalPane({
         ? `\x1b[90mRestarting ${label} agent...\x1b[0m\r\n`
         : isLocal
           ? `\x1b[90mStarting ${label} agent in ${localCwd || 'this folder'}...\x1b[0m\r\n`
-          : `\x1b[90mStarting ${label} agent bridged to this host...\x1b[0m\r\n`
+          : isCustom
+            ? `\x1b[90mStarting ${label} on this host...\x1b[0m\r\n`
+            : `\x1b[90mStarting ${label} agent bridged to this host...\x1b[0m\r\n`
     )
 
     let disposed = false
@@ -317,7 +326,12 @@ function AgentTerminalPane({
         const prefs = useSettings.getState().agentPreferences
         const requestedExecutionMode = isLocal
           ? 'local-bridge'
-          : (launch?.executionMode ?? live?.agentExecutionMode ?? prefs.remoteExecutionMode ?? 'local-bridge')
+          : isCustom
+            ? 'remote-native'
+            : (launch?.executionMode ??
+              live?.agentExecutionMode ??
+              prefs.remoteExecutionMode ??
+              'local-bridge')
         const opened = await window.devterm.agent.open({
           sessionId,
           kind,
@@ -352,7 +366,13 @@ function AgentTerminalPane({
         }
         acknowledge(true)
         if (mirrorToStore) {
-          setAgentUi(sessionId, { kind, policyMode: mode, ptyId, executionMode: activeExecMode })
+          setAgentUi(sessionId, {
+            kind,
+            policyMode: mode,
+            ptyId,
+            // Custom agents have no choice here; keep the one made for other agents.
+            executionMode: isCustom ? undefined : activeExecMode
+          })
           setAgentExited(sessionId, false)
           useSessions.getState().setAgentStartError(sessionId, undefined)
         }
@@ -386,11 +406,13 @@ function AgentTerminalPane({
           term.write(
             activeExecMode === 'remote-native'
               ? `\x1b[90mReattached to remote ${label} CLI on host.\x1b[0m\r\n`
-              : `\x1b[90mReattached to running ${label} agent (MCP: ${url || '…'}).\x1b[0m\r\n`
+              : `\x1b[90mReattached to running ${label} agent${isCustom ? '' : ` (MCP: ${url || '…'})`}.\x1b[0m\r\n`
           )
         } else {
           const toolNote =
-            activeExecMode === 'remote-native'
+            isCustom && isLocal
+              ? 'uses its own tools; DevTerm browser tools are not connected'
+              : activeExecMode === 'remote-native'
               ? 'running directly on remote host over SSH'
               : isLocal
                 ? kind === 'devterm' || kind === 'pi'
@@ -417,7 +439,7 @@ function AgentTerminalPane({
                                   : 'built-in tools off'
           term.write(
             activeExecMode === 'remote-native'
-              ? `\x1b[90mRemote host CLI: ${kind} (${toolNote})\x1b[0m\r\n`
+              ? `\x1b[90mRemote host CLI: ${isCustom ? label : kind} (${toolNote})\x1b[0m\r\n`
               : isLocal
                 ? `\x1b[90m${toolNote}${url ? ` | browser MCP: ${url}` : ''}\x1b[0m\r\n`
                 : `\x1b[90mMCP bridge: ${url} | agent: ${kind} (${toolNote})\x1b[0m\r\n`
@@ -494,7 +516,7 @@ function AgentTerminalPane({
                 '\x1b[0m' +
                 '\x1b[?25h'
             )
-            term.write(`\r\n\x1b[90m[${kind} exited with code ${exitCode}]\x1b[0m\r\n`)
+            term.write(`\r\n\x1b[90m[${isCustom ? label : kind} exited with code ${exitCode}]\x1b[0m\r\n`)
           })
         )
         if (launch?.prompt && promptDelivered !== true && !reused) {
@@ -547,13 +569,16 @@ function AgentTerminalPane({
           setAgentTask(sessionId, 'failed to start', kind)
           toast(`Agent failed to start: ${msg}`, 'err')
         }
-        term.write(`\r\n\x1b[31m[failed to start ${kind}: ${msg}]\x1b[0m\r\n`)
+        term.write(`\r\n\x1b[31m[failed to start ${isCustom ? label : kind}: ${msg}]\x1b[0m\r\n`)
         const cliName = kind === 'antigravity' ? 'agy' : kind === 'cursor' ? 'cursor-agent' : kind
-        term.write(
-          kind === 'devterm'
-            ? `\x1b[90mAuthenticate with /login or a provider API-key environment variable, then retry. DevTerm does not store model credentials.\x1b[0m\r\n`
-            : `\x1b[90mIs the \`${cliName}\` CLI installed and on PATH? Authenticated with an API key or /login? Is the SSH session connected?\x1b[0m\r\n`
-        )
+        // Errors of a custom agent already name its command and where to change it.
+        if (!isCustom) {
+          term.write(
+            kind === 'devterm'
+              ? `\x1b[90mAuthenticate with /login or a provider API-key environment variable, then retry. DevTerm does not store model credentials.\x1b[0m\r\n`
+              : `\x1b[90mIs the \`${cliName}\` CLI installed and on PATH? Authenticated with an API key or /login? Is the SSH session connected?\x1b[0m\r\n`
+          )
+        }
         if (launch?.requestId) useSessions.getState().close(sessionId)
       }
     })()
@@ -649,7 +674,9 @@ function AgentTerminalPane({
         title={
           statusTitle ||
           (isLocal
-            ? 'Native local agent (browser tools use MCP)'
+            ? isCustom
+              ? 'Custom agent running on this computer'
+              : 'Native local agent (browser tools use MCP)'
             : 'Live state of the agent bridge to this host')
         }
       >
@@ -672,7 +699,12 @@ function AgentTerminalPane({
             <button
               type="button"
               className="agent-chat-seg-btn"
-              title="Switch to structured Chat pane with @file mentions"
+              disabled={!hasChat}
+              title={
+                hasChat
+                  ? 'Switch to structured Chat pane with @file mentions'
+                  : 'This agent has no chat command. You can add one in Settings → DevTerm Agent.'
+              }
               onClick={() => onSwitchSurface('chat')}
             >
               Chat

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'crypto'
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'fs'
 import { basename, isAbsolute, join } from 'path'
 import {
+  isCustomAgentKind,
   IPC,
   type AgentDelegateAck,
   type AgentDelegateRequest,
@@ -47,13 +48,9 @@ import { resolveAgentWorkspaceDir, sweepStaleRuntimeFiles } from '../agent/works
 import { fetchRemoteTranscriptContent, scanRemoteAgentSessions } from '../agent/remote-sessions'
 import { buildRemoteNativeAgentCommand } from '../agent/remote-native'
 import { buildLocalNativeMd, localBrowserToolPrefix } from '../agent/context'
-import {
-  assertAgentBinAvailable,
-  assertAgentBinPath,
-  normalizeHandoffModel
-} from '../agent/agent-bin'
+import { agentBinLabel, assertAgentBinAvailable, normalizeHandoffModel } from '../agent/agent-bin'
 import { AgentUpdater, isUpdatableAgent } from '../agent/updates'
-import { withBinDirOnPath } from '../agent/resolve-cli'
+import { resolveLocalStart, resolveRemoteStart } from '../agent/agent-start'
 import { buildClaudeMd, prepareClaudeLaunch } from '../agent/claude-launch'
 import { buildKimiMd, prepareKimiLaunch } from '../agent/kimi-launch'
 import { buildOpencodeMd, prepareOpencodeLaunch } from '../agent/opencode-launch'
@@ -141,6 +138,13 @@ function saveFloatWindowState(win: BrowserWindow): void {
   }
 }
 
+/** Where the agent runs. A custom CLI has no DevTerm tools to reach a host with. */
+function executionModeFor(opts: AgentOpenOpts): AgentExecutionMode {
+  if (opts.sessionKind === 'local') return 'local-bridge'
+  if (isCustomAgentKind(opts.kind)) return 'remote-native'
+  return opts.executionMode ?? opts.preferences?.remoteExecutionMode ?? 'local-bridge'
+}
+
 const MAX_DELEGATED_AGENTS_PER_SOURCE = 4
 // Renderer ack budget for a delegated launch: the ack now fires only after the
 // new pane's `agent.open` resolves (not on tab placement), so allow time for a
@@ -164,31 +168,6 @@ const AGENT_KINDS: readonly AgentOpenOpts['kind'][] = [
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-function agentKindLabel(kind: AgentOpenOpts['kind']): string {
-  switch (kind) {
-    case 'devterm':
-      return 'DevTerm Agent'
-    case 'claude':
-      return 'Claude'
-    case 'opencode':
-      return 'OpenCode'
-    case 'kimi':
-      return 'Kimi'
-    case 'grok':
-      return 'Grok'
-    case 'codex':
-      return 'Codex'
-    case 'antigravity':
-      return 'Antigravity'
-    case 'muse':
-      return 'Muse Code'
-    case 'cursor':
-      return 'Cursor'
-    default:
-      return 'Pi'
-  }
 }
 
 export interface AgentController {
@@ -384,7 +363,7 @@ export function registerAgentIpc(
         sessionId: ack.sessionId,
         kind: opts?.kind ?? 'devterm',
         cwd: cwds.get(ack.sessionId) ?? opts?.cwd ?? '',
-        title: opts?.title ?? `${agentKindLabel(opts?.kind ?? 'devterm')} agent`,
+        title: opts?.title ?? `${agentBinLabel(opts?.kind ?? 'devterm')} agent`,
         promptDelivered: target?.promptDelivered,
         ...(waiter.warnings.length > 0 ? { warnings: waiter.warnings } : {})
       })
@@ -524,7 +503,7 @@ export function registerAgentIpc(
       rows.push({
         sessionId,
         kind: opts.kind,
-        title: opts.title ?? `${agentKindLabel(opts.kind)} agent`,
+        title: opts.title ?? `${agentBinLabel(opts.kind)} agent`,
         cwd: cwds.get(sessionId) ?? opts.cwd,
         bridge: session.bridge?.getStatus().state ?? 'connected',
         lastTask: latest ? `${latest.tool}${latest.detail ? `: ${latest.detail}` : ''}` : undefined,
@@ -552,7 +531,7 @@ export function registerAgentIpc(
   }
 
   const handoffTitle = (kind: AgentOpenOpts['kind'], title: string | undefined, prompt: string) => {
-    const label = agentKindLabel(kind)
+    const label = agentBinLabel(kind)
     const clean = title
       ?.replace(/[\r\n]+/g, ' ')
       .replace(/\s+/g, ' ')
@@ -954,10 +933,7 @@ export function registerAgentIpc(
         const runningKind = existing.lastOpts?.kind
         const runningSurface = existing.lastOpts?.sessionKind ?? 'remote'
         const requestedSurface = opts.sessionKind ?? 'remote'
-        const requestedMode: AgentExecutionMode =
-          requestedSurface === 'local'
-            ? 'local-bridge'
-            : (opts.executionMode ?? opts.preferences?.remoteExecutionMode ?? 'local-bridge')
+        const requestedMode = executionModeFor(opts)
         const bridgeDead = bridge.state === 'stopped' || bridge.state === 'error'
         const sameProcess =
           !bridgeDead &&
@@ -1006,12 +982,12 @@ export function registerAgentIpc(
   })
 
   ipcMain.handle(IPC.agentUpdateCheck, (_e, kind: unknown, force: unknown) => {
-    if (!isUpdatableAgent(kind)) throw new Error('Unknown agent.')
+    if (!isUpdatableAgent(kind) && !isCustomAgentKind(kind)) throw new Error('Unknown agent.')
     return updater.check(kind, force === true)
   })
 
   ipcMain.handle(IPC.agentUpdateRun, (_e, kind: unknown) => {
-    if (!isUpdatableAgent(kind)) throw new Error('Unknown agent.')
+    if (!isUpdatableAgent(kind) && !isCustomAgentKind(kind)) throw new Error('Unknown agent.')
     return updater.update(kind)
   })
 
@@ -1059,9 +1035,8 @@ export function registerAgentIpc(
 
     if (opts.cwd) cwds.set(opts.sessionId, opts.cwd)
 
-    const executionMode: AgentExecutionMode = isLocal
-      ? 'local-bridge'
-      : (opts.executionMode ?? opts.preferences?.remoteExecutionMode ?? 'local-bridge')
+    const executionMode = executionModeFor(opts)
+    const isCustom = isCustomAgentKind(opts.kind)
 
     // If the operator is resuming a session discovered on the remote host and
     // we haven't cached its transcript locally yet, hydrate it over SSH before
@@ -1115,7 +1090,7 @@ export function registerAgentIpc(
       hostLabel,
       connectionId: profile?.id,
       cwd: isLocal ? spawnCwd : (cwds.get(opts.sessionId) ?? opts.cwd),
-      model: opts.model ?? opts.preferences?.model,
+      model: opts.model ?? (isCustom ? undefined : opts.preferences?.model),
       initialPrompt: opts.initialPrompt,
       resumeSessions: effectiveResume,
       resumeHistoryId: opts.resumeHistoryId,
@@ -1159,7 +1134,8 @@ export function registerAgentIpc(
           resumeSessions: effectiveResume,
           freshSession: opts.freshSession,
           resumeNativeSessionId: nativeResumeForCli,
-          initialPrompt: opts.initialPrompt
+          initialPrompt: opts.initialPrompt,
+          start: resolveRemoteStart(opts.kind)
         })
         promptDelivered = cmdSpec.promptDelivered
 
@@ -1214,6 +1190,28 @@ export function registerAgentIpc(
           lastActivityAt: Date.now(),
           lastHeartbeatAt: undefined,
           activeStreams: 1
+        }
+        sendBridgeStatus(opts.sessionId, initialBridgeStatus)
+      } else if (isCustom) {
+        // No bridge: DevTerm doesn't know how this CLI takes MCP servers.
+        const start = await resolveLocalStart(opts.kind, { bin: '', env: {} })
+        promptDelivered = false
+        ptyId = pty.create(
+          {
+            shell: start.bin,
+            args: start.prefix,
+            cwd: spawnCwd,
+            env: start.env,
+            cols: opts.cols,
+            rows: opts.rows
+          },
+          reusePtyId
+        ).id
+        initialBridgeStatus = {
+          state: 'connected',
+          message: 'Running on this computer without DevTerm tools',
+          lastActivityAt: Date.now(),
+          activeStreams: 0
         }
         sendBridgeStatus(opts.sessionId, initialBridgeStatus)
       } else {
@@ -1345,14 +1343,13 @@ export function registerAgentIpc(
                               })()
         cleanupFn = spec.cleanup
         promptDelivered = spec.promptDelivered
-        const bin = assertAgentBinPath(opts.kind, spec.bin)
-        const env = opts.kind === 'devterm' ? spec.env : withBinDirOnPath(spec.env, bin)
+        const start = await resolveLocalStart(opts.kind, spec)
         const created = pty.create(
           {
-            shell: bin,
-            args: spec.args,
+            shell: start.bin,
+            args: [...start.prefix, ...spec.args],
             cwd: spec.cwd,
-            env,
+            env: start.env,
             cols: opts.cols,
             rows: opts.rows
           },
@@ -1362,16 +1359,25 @@ export function registerAgentIpc(
       }
 
       const historyId = historyPrep.session.id
+      const agentName = isCustom ? agentBinLabel(opts.kind) : opts.kind
+      const where =
+        executionMode === 'remote-native'
+          ? 'remote host CLI'
+          : isCustom
+            ? 'local CLI'
+            : 'local MCP bridge'
+      // Nothing is injected into a custom CLI, so don't claim it remembers.
+      const memoryHint = isCustom ? undefined : historyPrep.memoryHint
       historyStore.appendEntry(historyId, {
         kind: 'system',
         role: 'system',
         text: historyPrep.resumedFromHistory
-          ? `Resumed ${opts.kind} agent (${executionMode === 'remote-native' ? 'remote host CLI' : 'local MCP bridge'}) in ${hostLabel}${
+          ? `Resumed ${agentName} agent (${where}) in ${hostLabel}${
               (isLocal ? spawnCwd : cwds.get(opts.sessionId))
                 ? ` (${isLocal ? spawnCwd : cwds.get(opts.sessionId)})`
                 : ''
             }`
-          : `Started ${opts.kind} agent (${executionMode === 'remote-native' ? 'remote host CLI' : 'local MCP bridge'}) in ${hostLabel}${
+          : `Started ${agentName} agent (${where}) in ${hostLabel}${
               (isLocal ? spawnCwd : cwds.get(opts.sessionId))
                 ? ` (${isLocal ? spawnCwd : cwds.get(opts.sessionId)})`
                 : ''
@@ -1540,7 +1546,7 @@ export function registerAgentIpc(
         historyDispose,
         historyId,
         resumedFromHistory: historyPrep.resumedFromHistory,
-        memoryHint: historyPrep.memoryHint,
+        memoryHint,
         agentExited: false,
         lastOpts: {
           ...opts,
@@ -1559,7 +1565,7 @@ export function registerAgentIpc(
         promptDelivered,
         historyId,
         resumedFromHistory: historyPrep.resumedFromHistory,
-        memoryHint: historyPrep.memoryHint
+        memoryHint
       }
     } catch (err) {
       historyDispose?.()

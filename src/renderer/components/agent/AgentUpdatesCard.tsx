@@ -1,7 +1,8 @@
 import { useEffect } from 'react'
-import type { ExternalAgentKind } from '@shared/types'
+import { isCustomAgentKind, type AgentUpdateInfo } from '@shared/types'
 import { agentKindLabel } from '../../lib/agent-ui'
-import { EXTERNAL_AGENTS, useAgentUpdates, type AgentUpdateRow } from '../../store/agent-updates'
+import { updatableAgents, useAgentUpdates, type AgentUpdateRow } from '../../store/agent-updates'
+import { useCustomAgents } from '../../store/custom-agents'
 
 interface ConfirmRequest {
   title: string
@@ -15,6 +16,7 @@ function statusText(row: AgentUpdateRow): string {
   if (row.updating) return 'Updating…'
   if (!info) return row.checking ? 'Checking…' : ''
   if (!info.installed) return 'Not installed'
+  if (isCustomAgentKind(info.kind)) return 'Installed'
   const version = info.version ? `v${info.version}` : 'Version unknown'
   if (row.checking) return `${version} · checking…`
   if (!info.latestVersion) return `${version} · could not check for a newer version`
@@ -28,6 +30,9 @@ function resultText(row: AgentUpdateRow): string | undefined {
   if (row.error) return row.error
   if (!result) return undefined
   if (!result.ok) return 'The update failed. This is what the agent reported:'
+  if (info && isCustomAgentKind(info.kind)) {
+    return 'The update command finished. Restart open agents to use the new version.'
+  }
   if (info?.outdated) {
     return `The updater finished, but v${info.version} is still installed. This is what it reported:`
   }
@@ -45,14 +50,17 @@ export default function AgentUpdatesCard({
   const checkAll = useAgentUpdates((s) => s.checkAll)
   const update = useAgentUpdates((s) => s.update)
 
+  const profiles = useCustomAgents((s) => s.profiles)
+  const agents = updatableAgents(profiles)
+
   useEffect(() => {
     void checkAll()
-  }, [checkAll])
+  }, [checkAll, profiles])
 
-  const checking = EXTERNAL_AGENTS.some((k) => rows[k]?.checking)
-  const outdated = EXTERNAL_AGENTS.filter((k) => rows[k]?.info?.outdated && !rows[k]?.updating)
+  const checking = agents.some((k) => rows[k]?.checking)
+  const outdated = agents.filter((k) => rows[k]?.info?.outdated && !rows[k]?.updating)
 
-  const start = (kinds: ExternalAgentKind[]) => {
+  const start = (kinds: AgentUpdateInfo['kind'][]) => {
     const run = () => kinds.forEach((k) => void update(k))
     const busy = kinds.filter((k) => (rows[k]?.info?.running ?? 0) > 0)
     if (busy.length === 0) return run()
@@ -97,7 +105,7 @@ export default function AgentUpdatesCard({
             )}
           </span>
         </div>
-        {EXTERNAL_AGENTS.map((kind) => {
+        {agents.map((kind) => {
           const row = rows[kind] ?? {}
           const note = resultText(row)
           const failed = Boolean(row.error || (row.result && !row.result.ok))

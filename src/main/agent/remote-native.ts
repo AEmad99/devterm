@@ -1,5 +1,10 @@
-import type { AgentEffort, AgentKind, HostContext } from '@shared/types'
-import { shQuote } from '../utils/shell-quote'
+import {
+  isCustomAgentKind,
+  type AgentEffort,
+  type AgentKind,
+  type HostContext
+} from '@shared/types'
+import { shQuote, shQuoteWord } from '../utils/shell-quote'
 import {
   ANTIGRAVITY_FULL_ACCESS_ARGS,
   CLAUDE_FULL_ACCESS_ARGS,
@@ -23,6 +28,8 @@ export interface RemoteNativeLaunchOptions {
   freshSession?: boolean
   resumeNativeSessionId?: string
   initialPrompt?: string
+  /** The operator's own command and variables (`resolveRemoteStart`). */
+  start?: { bin?: string; prefix: string[]; env: Record<string, string> }
 }
 
 export interface RemoteNativeCommandSpec {
@@ -152,6 +159,11 @@ function resolveRemoteBinAndArgs(opts: RemoteNativeLaunchOptions): {
         promptDelivered: Boolean(prompt)
       }
     }
+
+    default:
+      if (!opts.start?.bin) throw new Error('This custom agent was deleted. Choose another agent.')
+      // An unknown CLI may read an argument as anything, so the prompt is typed.
+      return { bin: opts.start.bin, args: [], promptDelivered: false }
   }
 }
 
@@ -163,24 +175,30 @@ function resolveRemoteBinAndArgs(opts: RemoteNativeLaunchOptions): {
 export function buildRemoteNativeAgentCommand(
   opts: RemoteNativeLaunchOptions
 ): RemoteNativeCommandSpec {
-  const { bin, fallbackBin, args, rootArgs, env, promptDelivered } = resolveRemoteBinAndArgs(opts)
+  const base = resolveRemoteBinAndArgs(opts)
+  const { args, rootArgs, promptDelivered } = base
+  const bin = opts.start?.bin ?? base.bin
+  const fallbackBin = opts.start?.bin ? undefined : base.fallbackBin
+  const prefix = opts.start?.prefix ?? []
+  const env = { ...base.env, ...opts.start?.env }
+  const hint = isCustomAgentKind(opts.kind) ? '' : ' or switch back to Local MCP bridge mode'
 
   if (opts.os === 'windows') {
     const psParts: string[] = [
       '$env:COLORTERM = "truecolor";',
       'Remove-Item Env:NO_COLOR -ErrorAction SilentlyContinue;',
-      ...Object.entries(env ?? {}).map(([k, v]) => `$env:${k} = ${psQuote(v)};`)
+      ...Object.entries(env).map(([k, v]) => `$env:${k} = ${psQuote(v)};`)
     ]
     if (opts.cwd?.trim()) {
       psParts.push(`Set-Location -LiteralPath ${psQuote(opts.cwd.trim())} -ErrorAction SilentlyContinue;`)
     }
-    const argList = args.map(psQuote).join(' ')
+    const argList = [...prefix, ...args].map(psQuote).join(' ')
     const binCheck = fallbackBin
       ? `$cmd = Get-Command ${psQuote(bin)} -ErrorAction SilentlyContinue; if (-not $cmd) { $cmd = Get-Command ${psQuote(fallbackBin)} -ErrorAction SilentlyContinue };`
       : `$cmd = Get-Command ${psQuote(bin)} -ErrorAction SilentlyContinue;`
     psParts.push(
       binCheck,
-      `if (-not $cmd) { Write-Host "[DevTerm] '${bin}' was not found on the remote host PATH. Install it on the remote host or switch back to Local MCP bridge mode." -ForegroundColor Yellow; exit 127 }`,
+      `if (-not $cmd) { Write-Host "[DevTerm] '${bin}' was not found on the remote host PATH. Install it on the remote host${hint}." -ForegroundColor Yellow; exit 127 }`,
       argList ? `& $cmd.Source ${argList}` : '& $cmd.Source'
     )
     const encoded = Buffer.from(psParts.join(' '), 'utf16le').toString('base64')
@@ -195,11 +213,14 @@ export function buildRemoteNativeAgentCommand(
   // POSIX remote: enrich PATH with common user-install locations (nvm, volta,
   // cargo, bun, ~/.local/bin, homebrew) because non-login SSH exec channels
   // often omit interactive profile exports.
-  const quotedArgs = rootArgs ? '"$@"' : args.map(shQuote).join(' ')
+  const quotedArgs = [
+    ...prefix.map(shQuoteWord),
+    ...(rootArgs ? ['"$@"'] : args.map(shQuote))
+  ].join(' ')
   const lines: string[] = [
     'export COLORTERM=truecolor',
     'unset NO_COLOR',
-    ...Object.entries(env ?? {}).map(([k, v]) => `export ${k}=${shQuote(v)}`),
+    ...Object.entries(env).map(([k, v]) => `export ${k}=${shQuote(v)}`),
     'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.cargo/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
     'if [ -d "$HOME/.nvm/versions/node" ]; then _dt_nvm=$(ls -1d "$HOME/.nvm/versions/node"/*/bin 2>/dev/null | sort -V | tail -n 1); [ -n "$_dt_nvm" ] && export PATH="$_dt_nvm:$PATH"; fi'
   ]
@@ -214,8 +235,8 @@ export function buildRemoteNativeAgentCommand(
     )
   } else {
     lines.push(
-      `if ! command -v ${shQuote(bin)} >/dev/null 2>&1; then printf '\\n[DevTerm] %s is not installed on this remote host.\\nInstall it remotely or switch back to Local MCP bridge mode.\\n' ${shQuote(bin)} >&2; exit 127; fi`,
-      quotedArgs ? `exec ${shQuote(bin)} ${quotedArgs}` : `exec ${shQuote(bin)}`
+      `if ! command -v ${shQuoteWord(bin)} >/dev/null 2>&1; then printf '\\n[DevTerm] %s is not installed on this remote host.\\nInstall it remotely${hint}.\\n' ${shQuoteWord(bin)} >&2; exit 127; fi`,
+      quotedArgs ? `exec ${shQuoteWord(bin)} ${quotedArgs}` : `exec ${shQuoteWord(bin)}`
     )
   }
 

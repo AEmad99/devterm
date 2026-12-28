@@ -3,11 +3,13 @@ import { Check, RefreshCw, Search } from 'lucide-react'
 import type { AgentChatModelOption, AgentKind } from '@shared/types'
 import { EffortGlyph, resolveEffortBars } from './EffortGlyph'
 import { formatEffortShort } from '../../lib/chat-commands'
-import { AGENT_KIND_MENU, agentKindLabel } from '../../lib/agent-ui'
+import { agentKindGlyph, agentKindLabel } from '../../lib/agent-ui'
+import { useAgentKindMenu } from '../../store/custom-agents'
 import { agentKindIcon } from '../../lib/agent-icons'
 import { useDismiss } from '../../lib/use-dismiss'
 
-const AGENT_KINDS = AGENT_KIND_MENU.flatMap((g) => g.kinds)
+/** Custom agents sit at the end of the list, which scrolls. */
+const scrollToSelected = (el: HTMLElement | null): void => el?.scrollIntoView({ block: 'nearest' })
 
 interface ChatModelPickerProps {
   open: boolean
@@ -32,7 +34,7 @@ function KindIcon({ kind, size }: { kind: AgentKind; size: number }) {
   return src ? (
     <img src={src} alt="" width={size} height={size} />
   ) : (
-    <span>{agentKindLabel(kind)[0]}</span>
+    <span>{agentKindGlyph(kind)}</span>
   )
 }
 
@@ -60,6 +62,7 @@ export function ChatModelPicker({
   refreshingModels,
   disabled
 }: ChatModelPickerProps) {
+  const kinds = useAgentKindMenu(true).flatMap((g) => g.kinds)
   const wrapRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -138,9 +141,10 @@ export function ChatModelPicker({
       {open && (
         <div className="agent-chat-picker-pop" role="dialog" aria-label="Agent, model and effort">
           <div className="agent-chat-picker-rail" role="radiogroup" aria-label="Agent">
-            {AGENT_KINDS.map((k) => (
+            {kinds.map((k) => (
               <button
                 key={k}
+                ref={k === kind ? scrollToSelected : undefined}
                 type="button"
                 role="radio"
                 aria-checked={k === kind}

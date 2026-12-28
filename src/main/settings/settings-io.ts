@@ -17,6 +17,7 @@
 import { app, dialog, BrowserWindow } from 'electron'
 import { promises as fs } from 'fs'
 import { join } from 'path'
+import { isBuiltinAgentKind, isCustomAgentKind } from '@shared/types'
 import type {
   AgentKind,
   ApprovalRule,
@@ -253,18 +254,7 @@ export function mergeSnapshotWithDefaults(
 }
 
 function isAgentKind(value: unknown): value is AgentKind {
-  return (
-    value === 'devterm' ||
-    value === 'claude' ||
-    value === 'pi' ||
-    value === 'opencode' ||
-    value === 'kimi' ||
-    value === 'grok' ||
-    value === 'codex' ||
-    value === 'antigravity' ||
-    value === 'muse' ||
-    value === 'cursor'
-  )
+  return isBuiltinAgentKind(value) || isCustomAgentKind(value)
 }
 
 async function readSnippets(): Promise<Snippet[]> {

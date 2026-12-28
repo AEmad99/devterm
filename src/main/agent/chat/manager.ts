@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { quickTitle } from '@shared/chat-title'
-import { MAX_CHAT_IMAGES } from '@shared/types'
+import { isCustomAgentKind, MAX_CHAT_IMAGES } from '@shared/types'
 import type {
   AgentChatCatalog,
   AgentChatEvent,
@@ -60,8 +60,8 @@ import {
 import { buildGrokMd, normalizeGrokEffort, prepareGrokLaunch } from '../grok-launch'
 import { buildKimiMd, prepareKimiLaunch } from '../kimi-launch'
 import { buildMuseMd, museReasoningEffort, prepareMuseLaunch } from '../muse-launch'
-import { assertAgentBinPath } from '../agent-bin'
-import { withBinDirOnPath } from '../resolve-cli'
+import { agentBinLabel } from '../agent-bin'
+import { resolveLocalStart, resolveRemoteStart } from '../agent-start'
 import { resolveAgentWorkspaceDir } from '../workspace-dirs'
 import {
   ANTIGRAVITY_FULL_ACCESS_ARGS,
@@ -176,6 +176,7 @@ export interface AgentChatManagerDeps {
 
 function defaultProtocolFor(kind: AgentKind, acpFallback?: boolean): AgentChatProtocol {
   if (kind === 'devterm' || kind === 'pi') return 'pi-rpc'
+  if (isCustomAgentKind(kind)) return 'acp'
   if (ACP_PREFERRED_KINDS.has(kind) && !acpFallback) return 'acp'
   return 'stream-json'
 }
@@ -204,7 +205,24 @@ function remoteBinSpec(kind: AgentKind): { bin: string; fallbackBin?: string } {
       throw new Error(
         'DevTerm Agent is bundled locally. Switch execution mode to Local MCP Bridge or pick a CLI installed on the remote host.'
       )
+    default:
+      // Custom agents always bring their own command.
+      return { bin: '' }
   }
+}
+
+/** Shell command that runs a CLI on the host, with the operator's changes applied. */
+function remoteChatCommand(
+  kind: AgentKind,
+  opts: Omit<Parameters<typeof buildRemoteChatShellCommand>[0], 'bin' | 'fallbackBin' | 'prefix'>
+): string {
+  const start = resolveRemoteStart(kind, { chat: true })
+  return buildRemoteChatShellCommand({
+    ...opts,
+    ...(start.bin ? { bin: start.bin } : remoteBinSpec(kind)),
+    prefix: start.prefix,
+    env: { ...opts.env, ...start.env }
+  })
 }
 
 export function remoteEnvFor(kind: AgentKind): Record<string, string> | undefined {
@@ -223,6 +241,8 @@ export function remoteEnvFor(kind: AgentKind): Record<string, string> | undefine
 }
 
 export function acpSubcommandArgs(kind: AgentKind): string[] {
+  // A custom agent's chat command is already complete.
+  if (isCustomAgentKind(kind)) return []
   switch (kind) {
     case 'grok':
       return ['--no-auto-update', 'agent', 'stdio']
@@ -455,7 +475,9 @@ export class AgentChatManager {
     const executionMode: AgentExecutionMode =
       sessionKind === 'local' || kind === 'devterm'
         ? 'local-bridge'
-        : (opts.executionMode ?? rt?.executionMode ?? 'remote-native')
+        : isCustomAgentKind(kind)
+          ? 'remote-native'
+          : (opts.executionMode ?? rt?.executionMode ?? 'remote-native')
     const cwd = opts.cwd?.trim() || rt?.cwd || this.cwds.get(sessionId)
 
     const [customCommands, builtinCaps, discovered] = await Promise.all([
@@ -812,11 +834,14 @@ export class AgentChatManager {
 
   async send(opts: AgentChatSendOpts): Promise<AgentChatState> {
     const isLocal = opts.sessionKind === 'local'
+    const isCustom = isCustomAgentKind(opts.kind)
     const effectiveMode: AgentExecutionMode = isLocal
       ? 'local-bridge'
       : opts.kind === 'devterm'
         ? 'local-bridge'
-        : (opts.executionMode ?? opts.preferences?.remoteExecutionMode ?? 'remote-native')
+        : isCustom
+          ? 'remote-native'
+          : (opts.executionMode ?? opts.preferences?.remoteExecutionMode ?? 'remote-native')
     const cwd = opts.cwd?.trim() || this.cwds.get(opts.sessionId)
     if (cwd) this.cwds.set(opts.sessionId, cwd)
 
@@ -862,7 +887,8 @@ export class AgentChatManager {
       opts.model?.trim() ||
       rt.model ||
       this.selectedModels.get(opts.sessionId) ||
-      opts.preferences?.model?.trim() ||
+      // The Settings model is a DevTerm Agent id that a custom agent can't know.
+      (isCustom ? undefined : opts.preferences?.model?.trim()) ||
       undefined
     const effectiveEffort =
       opts.reasoningEffort?.trim() ||
@@ -1001,7 +1027,7 @@ export class AgentChatManager {
     const rows: string[] = [
       `**Session status**`,
       '',
-      `- **Agent:** \`${rt.kind}\``,
+      `- **Agent:** \`${isCustomAgentKind(rt.kind) ? agentBinLabel(rt.kind) : rt.kind}\``,
       `- **Mode:** \`${rt.sessionKind === 'local' ? 'local' : rt.executionMode}\` (${protocol})`,
       `- **Model:** \`${model || 'CLI default'}\``,
       `- **Effort:** \`${effort || 'default'}\``,
@@ -1253,6 +1279,8 @@ export class AgentChatManager {
           await this.runAcpTurn(rt, msg, prompt, images, opts, context)
           return
         } catch (acpErr) {
+          // A custom agent has no other protocol to try.
+          if (isCustomAgentKind(rt.kind)) throw acpErr
           // If ACP startup failed before any text streamed (e.g. older CLI without `acp`
           // subcommand), cleanly fall back to stream-json for this session.
           const hasOutput = msg.parts.some(
@@ -1384,18 +1412,12 @@ export class AgentChatManager {
         const effort = rt.effort || opts.reasoningEffort?.trim() || opts.effort
         if (model) args.push('--model', model)
         if (effort) args.push('--thinking', effort)
-        const command = buildRemoteChatShellCommand({
-          os: context.os,
-          cwd: rt.cwd,
-          bin: 'pi',
-          args
-        })
+        const command = remoteChatCommand('pi', { os: context.os, cwd: rt.cwd, args })
         await client.attach((cb) =>
           spawnRemoteChatProcess(this.deps.ssh, rt.sessionId, command, cb)
         )
-        const titleCommand = buildRemoteChatShellCommand({
+        const titleCommand = remoteChatCommand('pi', {
           os: context.os,
-          bin: 'pi',
           args: titleArgs('pi', { launchArgs: args }) ?? []
         })
         rt.titleRun = {
@@ -1451,18 +1473,17 @@ export class AgentChatManager {
             ? prepareBuiltinAgentLaunch(briefing, info, piOpts)
             : prepareAgentLaunch(briefing, info, piOpts)
         )
-        const bin = assertAgentBinPath(rt.kind, spec.bin)
-        const env = rt.kind === 'devterm' ? spec.env : withBinDirOnPath(spec.env, bin)
+        const { bin, prefix, env } = await resolveLocalStart(rt.kind, spec)
         // Put `--mode rpc` right after cli.js (for devterm) or at index 0 (for external pi)
         const rpcArgs =
           rt.kind === 'devterm'
             ? [spec.args[0], '--mode', 'rpc', ...spec.args.slice(1)]
-            : ['--mode', 'rpc', ...spec.args]
+            : [...prefix, '--mode', 'rpc', ...spec.args]
         await client.attach((cb) =>
           spawnLocalChatProcess({ bin, args: rpcArgs, cwd: spec.cwd, env }, cb)
         )
         const nameArgs = [
-          ...(rt.kind === 'devterm' ? [spec.args[0]] : []),
+          ...(rt.kind === 'devterm' ? [spec.args[0]] : prefix),
           ...(titleArgs('pi', { launchArgs: spec.args }) ?? [])
         ]
         rt.titleRun = {
@@ -1602,27 +1623,43 @@ export class AgentChatManager {
         }
       })
       const subArgs = acpSubcommandArgs(rt.kind)
-      const desiredModel = rt.model || opts.model || opts.preferences?.model || undefined
+      const isCustom = isCustomAgentKind(rt.kind)
+      const desiredModel =
+        rt.model || opts.model || (isCustom ? undefined : opts.preferences?.model) || undefined
       const desiredEffort = rt.effort || opts.reasoningEffort || opts.effort || undefined
+      const connect = async (...args: Parameters<AcpClient['start']>) => {
+        try {
+          rt.nativeSessionId = await client.start(...args)
+        } catch (err) {
+          // A program that isn't an ACP server would otherwise stay behind.
+          client.close()
+          if (!isCustom) throw err
+          const reason = err instanceof Error ? err.message : String(err)
+          throw new Error(
+            `${agentBinLabel(rt.kind)} did not start in chat mode: ${reason}\n` +
+              'Check its chat command in Settings → DevTerm Agent, or use the CLI view.',
+            { cause: err }
+          )
+        }
+      }
       let titleRun: TitleRun | undefined
       const noTools = titleEnv(rt.kind)
 
       if (isRemoteNative) {
-        const { bin, fallbackBin } = remoteBinSpec(rt.kind)
         const spawnWith = (extraEnv?: Record<string, string>) => (cb: ChatProcessCallbacks) => {
-          const command = buildRemoteChatShellCommand({
+          const command = remoteChatCommand(rt.kind, {
             os: context.os,
             cwd: rt.cwd,
-            bin,
-            fallbackBin,
             args: subArgs,
             env: extraEnv ? { ...remoteEnvFor(rt.kind), ...extraEnv } : remoteEnvFor(rt.kind)
           })
           return spawnRemoteChatProcess(this.deps.ssh, rt.sessionId, command, cb)
         }
         const cwd = rt.cwd || '.'
-        titleRun = { mode: 'acp', spawn: spawnWith(noTools), cwd, model: desiredModel }
-        rt.nativeSessionId = await client.start(spawnWith(), {
+        if (!isCustom) {
+          titleRun = { mode: 'acp', spawn: spawnWith(noTools), cwd, model: desiredModel }
+        }
+        await connect(spawnWith(), {
           cwd,
           model: desiredModel,
           effort: desiredEffort
@@ -1631,10 +1668,17 @@ export class AgentChatManager {
         const info = await this.ensureMcpBridge(rt, opts, context)
         const extras = this.buildLocalLaunchExtras(rt, opts, context, desiredModel, desiredEffort)
         // Prepare isolated per-CLI config/home/AGENTS.md so ACP inherits MCP & briefing rules too.
-        const prep = await this.replaceLaunchFiles(rt, () =>
-          this.prepareLocalConfigSpec(rt.kind, context, info, extras)
+        // A custom agent has no config DevTerm knows; it only gets the ACP server list.
+        const prep = isCustom
+          ? { bin: '', cwd: extras.spawnCwd ?? resolveLocalSpawnCwd(rt.cwd), env: {} }
+          : await this.replaceLaunchFiles(rt, () =>
+              this.prepareLocalConfigSpec(rt.kind, context, info, extras)
+            )
+        const { bin, prefix, env } = await resolveLocalStart(
+          rt.kind,
+          { bin: prep.bin, env: { ...remoteEnvFor(rt.kind), ...prep.env } },
+          { chat: true }
         )
-        const bin = assertAgentBinPath(rt.kind, prep.bin)
         const mcpServers = [
           {
             name: 'devterm',
@@ -1643,14 +1687,14 @@ export class AgentChatManager {
             headers: [{ name: 'Authorization', value: `Bearer ${info.token}` }]
           }
         ]
-        const env = withBinDirOnPath({ ...remoteEnvFor(rt.kind), ...prep.env }, bin)
         const spawnWith = (extraEnv?: Record<string, string>) => (cb: ChatProcessCallbacks) =>
           spawnLocalChatProcess(
-            { bin, args: subArgs, cwd: prep.cwd, env: { ...env, ...extraEnv } },
+            { bin, args: [...prefix, ...subArgs], cwd: prep.cwd, env: { ...env, ...extraEnv } },
             cb
           )
-        // Cursor's launch config pre-approves every tool, so it keeps the quick title.
-        if (rt.kind !== 'cursor') {
+        // Cursor's launch config pre-approves every tool, and nothing is known about a
+        // custom agent's tools, so both keep the quick title.
+        if (rt.kind !== 'cursor' && !isCustom) {
           titleRun = {
             mode: 'acp',
             spawn: spawnWith(noTools),
@@ -1658,9 +1702,10 @@ export class AgentChatManager {
             model: desiredModel
           }
         }
-        rt.nativeSessionId = await client.start(spawnWith(), {
+        await connect(spawnWith(), {
           cwd: prep.cwd,
           mcpServers,
+          mcpIfSupported: isCustom,
           model: desiredModel,
           effort: desiredEffort
         })
@@ -1730,7 +1775,6 @@ export class AgentChatManager {
       const start = async () => {
         if (stopped()) return resolve(0)
         if (isRemoteNative) {
-          const { bin, fallbackBin } = remoteBinSpec(rt.kind)
           const specFor = (accessArgs: readonly string[]) =>
             buildStreamJsonSpec({
               kind: rt.kind,
@@ -1746,11 +1790,9 @@ export class AgentChatManager {
             })
           const spec = specFor(CLAUDE_FULL_ACCESS_ARGS)
           const mergedEnv = { ...remoteEnvFor(rt.kind), ...spec.env }
-          const command = buildRemoteChatShellCommand({
+          const command = remoteChatCommand(rt.kind, {
             os: context.os,
             cwd: rt.cwd,
-            bin,
-            fallbackBin,
             args: spec.args,
             rootArgs: rt.kind === 'claude' ? specFor(CLAUDE_ROOT_ARGS).args : undefined,
             env: Object.keys(mergedEnv).length > 0 ? mergedEnv : undefined
@@ -1769,10 +1811,8 @@ export class AgentChatManager {
           rt.activeTurnProc = handle
           const nameArgs = titleArgs(rt.kind, { model: effectiveModel })
           if (nameArgs) {
-            const nameCommand = buildRemoteChatShellCommand({
+            const nameCommand = remoteChatCommand(rt.kind, {
               os: context.os,
-              bin,
-              fallbackBin,
               args: nameArgs
             })
             rt.titleRun = {
@@ -1823,10 +1863,13 @@ export class AgentChatManager {
           appendSystemPrompt: isLocal ? extras.appendSystemPrompt : undefined,
           workspaceCwd: prep.cwd
         })
-        const bin = assertAgentBinPath(rt.kind, prep.bin)
-        const env = withBinDirOnPath({ ...remoteEnvFor(rt.kind), ...prep.env, ...spec.env }, bin)
+        const { bin, prefix, env } = await resolveLocalStart(rt.kind, {
+          bin: prep.bin,
+          env: { ...remoteEnvFor(rt.kind), ...prep.env, ...spec.env }
+        })
+        if (stopped()) return resolve(0)
         const handle = spawnLocalChatProcess(
-          { bin, args: spec.args, cwd: prep.cwd, env },
+          { bin, args: [...prefix, ...spec.args], cwd: prep.cwd, env },
           {
             onStdout: (chunk) => splitter.push(chunk),
             onStderr: (chunk) => {
@@ -1846,7 +1889,8 @@ export class AgentChatManager {
           rt.titleRun = {
             mode: 'stream-json',
             kind: rt.kind,
-            spawn: (cb) => spawnLocalChatProcess({ bin, args: nameArgs, cwd: prep.cwd, env }, cb)
+            spawn: (cb) =>
+              spawnLocalChatProcess({ bin, args: [...prefix, ...nameArgs], cwd: prep.cwd, env }, cb)
           }
           this.startTitle(rt)
         }

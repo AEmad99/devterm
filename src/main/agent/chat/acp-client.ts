@@ -348,6 +348,8 @@ export class AcpClient {
         url: string
         headers?: Array<{ name: string; value: string }>
       }>
+      /** Leave `mcpServers` out unless the agent says it can use HTTP servers. */
+      mcpIfSupported?: boolean
       model?: string
       effort?: string
     }
@@ -385,6 +387,10 @@ export class AcpClient {
     this.acceptsImages =
       asObj(asObj(initRes?.agentCapabilities)?.promptCapabilities)?.image === true
 
+    const acceptsMcp =
+      !opts.mcpIfSupported ||
+      asObj(asObj(initRes?.agentCapabilities)?.mcpCapabilities)?.http === true
+
     const authMethodIds: string[] = Array.isArray(initRes?.authMethods)
       ? initRes.authMethods.map((m) => asStr(asObj(m)?.id)?.trim() || '').filter(Boolean)
       : []
@@ -414,7 +420,7 @@ export class AcpClient {
           'session/new',
           {
             cwd: opts.cwd,
-            mcpServers: opts.mcpServers ?? []
+            mcpServers: acceptsMcp ? (opts.mcpServers ?? []) : []
           },
           15_000
         )

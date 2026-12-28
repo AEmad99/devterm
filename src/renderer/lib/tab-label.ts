@@ -17,6 +17,8 @@
 // A manually renamed tab keeps the user's chosen title as the primary text
 // but still receives a dynamic context suffix.
 
+import { isCustomAgentKind } from '@shared/types'
+import { customAgentName } from '../store/custom-agents'
 import type { AgentBridgeState, AgentKind } from '@shared/types'
 
 export interface TabLabelInput {
@@ -82,6 +84,7 @@ function bridgeStateLabel(state?: AgentBridgeState): string | undefined {
 
 function agentLabel(kind?: AgentKind): string {
   if (!kind) return 'Agent'
+  if (isCustomAgentKind(kind)) return customAgentName(kind)
   if (kind === 'devterm') return 'DevTerm'
   if (kind === 'opencode') return 'OpenCode'
   if (kind === 'antigravity') return 'Antigravity'

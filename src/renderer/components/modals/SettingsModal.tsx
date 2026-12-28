@@ -28,7 +28,8 @@ import {
   type HotkeyId
 } from '../../lib/hotkeys'
 import { chime } from '../../lib/attention'
-import { AGENT_KIND_MENU, agentKindLabel } from '../../lib/agent-ui'
+import { agentKindLabel } from '../../lib/agent-ui'
+import { useAgentKindMenu } from '../../store/custom-agents'
 import {
   PERFORMANCE_PRESETS,
   matchPerformancePreset,
@@ -36,6 +37,7 @@ import {
 } from '../../lib/performance-presets'
 import ConfirmDialog from '../common/ConfirmDialog'
 import AgentUpdatesCard from '../agent/AgentUpdatesCard'
+import CustomAgentsCard from '../agent/CustomAgentsCard'
 import { useEscapeKey } from '../../lib/useEscapeKey'
 import {
   IconClose,
@@ -247,6 +249,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
 
   // Destructive-setting confirmation (factory reset, keybinding reset, import,
   // rule/skill/model deletion) — mirrors the git panel's ConfirmDialog usage.
+  const agentKindMenu = useAgentKindMenu()
   const [confirmAction, setConfirmAction] = useState<{
     title: string
     message: string
@@ -1393,7 +1396,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
                           value={agentKind}
                           onChange={(e) => setAgentKind(e.target.value as typeof agentKind)}
                         >
-                          {AGENT_KIND_MENU.map((group) => (
+                          {agentKindMenu.map((group) => (
                             <optgroup key={group.group} label={group.group}>
                               {group.kinds.map((k) => (
                                 <option key={k} value={k}>
@@ -1619,6 +1622,8 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
                     )}
                   </div>
                 </div>
+
+                <CustomAgentsCard onConfirm={setConfirmAction} />
 
                 <AgentUpdatesCard onConfirm={setConfirmAction} />
 

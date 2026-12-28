@@ -20,7 +20,9 @@ import type {
   AgentHistorySession,
   AgentKind
 } from '@shared/types'
+import { isCustomAgentKind } from '@shared/types'
 import { stripAnsi } from '../search/ansi'
+import { customAgentName } from './agent-profiles'
 import { readWorkspaceHostMeta } from './workspace-dirs'
 
 const INDEX_FILE = 'agent-history.json'
@@ -112,11 +114,12 @@ function defaultTitle(meta: {
   cwd?: string
   kind: AgentKind
 }): string {
+  const agent = isCustomAgentKind(meta.kind) ? customAgentName(meta.kind) : meta.kind
   if (meta.sessionKind === 'local') {
     const folder = meta.cwd ? basename(meta.cwd.replace(/[\\/]+$/, '')) : ''
-    return folder ? `${folder} (${meta.kind})` : `Local (${meta.kind})`
+    return folder ? `${folder} (${agent})` : `Local (${agent})`
   }
-  return `${meta.hostLabel || 'remote'} (${meta.kind})`
+  return `${meta.hostLabel || 'remote'} (${agent})`
 }
 
 function parseTimestamp(value: unknown, fallback: number): number {
@@ -1027,7 +1030,11 @@ export class AgentHistoryStore {
         )
         .sort((a, b) => b.updatedAt - a.updatedAt)
       // Prefer same agent kind first, then fall back to cross-agent continuity.
-      target = candidates.find((s) => s.kind === input.kind) ?? candidates[0]
+      // A custom CLI gets no continuity brief, so it must not take over another
+      // agent's record.
+      target =
+        candidates.find((s) => s.kind === input.kind) ??
+        (isCustomAgentKind(input.kind) ? undefined : candidates[0])
     }
 
     if (target) {
