@@ -57,7 +57,7 @@
 .sidebar,
 .library-panel {
   flex: 0 0 auto;
-  background: var(--panel);
+  background: var(--bg);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -65,7 +65,7 @@
   position: relative;
 }
 .library-panel .manager {
-  padding: 12px 12px 20px;
+  padding: 12px;
 }
 .library-panel .manager-head {
   flex-wrap: wrap;
@@ -74,7 +74,8 @@
 }
 .library-panel .manager-head h2 {
   flex: 1 0 100%;
-  font-size: 15px;
+  font-size: var(--fs-300);
+  line-height: 26px;
 }
 .library-panel .manager-head .spacer {
   display: none;
@@ -88,9 +89,9 @@
   font-size: 12.5px;
   line-height: 1.4;
   color: var(--fg);
-  background: var(--bg);
+  background: var(--input-bg);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .library-panel .manager-filter::placeholder {
   color: var(--muted);
@@ -99,56 +100,8 @@
   border-color: color-mix(in srgb, var(--fg) 28%, var(--border));
   box-shadow: none;
 }
-/* Flat controls. The shared manager rules use a gradient and a glow that
-   read as neon in this narrow panel. */
-.library-panel .manager button,
 .library-panel .manager .btn {
-  background: transparent;
-  color: var(--fg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  box-shadow: none;
-  font-weight: 500;
-  padding: 4px 8px;
-  font-size: 12px;
-  transform: none;
-  filter: none;
-}
-.library-panel .manager button:hover,
-.library-panel .manager .btn:hover,
-.library-panel .manager button:active,
-.library-panel .manager .btn:active {
-  background: var(--hover);
-  border-color: color-mix(in srgb, var(--fg) 18%, var(--border));
-  box-shadow: none;
-  transform: none;
-  filter: none;
-}
-.library-panel .manager .btn--primary,
-.library-panel .manager button.primary {
-  background: color-mix(in srgb, var(--accent) 14%, var(--panel));
-  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
-  color: var(--fg);
-  box-shadow: none;
-}
-.library-panel .manager .btn--primary:hover,
-.library-panel .manager button.primary:hover {
-  background: color-mix(in srgb, var(--accent) 22%, var(--panel));
-  filter: none;
-  transform: none;
-}
-.library-panel .manager .btn--danger,
-.library-panel .manager button.danger {
-  background: transparent;
-  border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
-  color: color-mix(in srgb, var(--danger) 80%, var(--fg));
-  box-shadow: none;
-}
-.library-panel .manager .btn--danger:hover,
-.library-panel .manager button.danger:hover {
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-  transform: none;
-  filter: none;
+  padding: 4px 9px;
 }
 .library-panel .manager .btn--icon {
   border-color: transparent;
@@ -160,7 +113,7 @@
   grid-template-columns: 22px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 4px 8px;
-  padding: 8px 10px;
+  padding: 7px 8px;
 }
 .library-panel .mr-icon {
   width: 22px;
@@ -218,13 +171,13 @@
 }
 .side-rail {
   flex: 0 0 auto;
-  width: 40px;
+  width: 44px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 6px 0;
-  background: var(--panel);
+  gap: 2px;
+  padding: 8px 0;
+  background: var(--bg);
   border-right: 1px solid var(--border);
 }
 .side-rail-library,
@@ -232,7 +185,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 /* App actions live at the bottom of the rail so they never sit above the
    terminals. The old title bar row is gone; this height belongs to the panes. */
@@ -242,7 +195,7 @@
 .side-rail-sep {
   width: 18px;
   height: 1px;
-  margin: 4px 0 2px;
+  margin: 6px 0;
   background: var(--border);
   flex: 0 0 auto;
 }
@@ -267,7 +220,7 @@
   color: var(--fg);
 }
 .side-rail button.active {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: var(--selected);
   color: var(--fg);
 }
 /* Shared icon buttons (git, mic, shortcuts, settings) match the rail glyphs
@@ -284,7 +237,7 @@
   color: var(--fg);
 }
 .side-rail .btn.is-active {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: var(--selected);
   border-color: transparent;
   color: var(--fg);
 }
@@ -300,6 +253,11 @@
 }
 .side-rail button.mic-btn.error {
   color: var(--danger);
+}
+
+.side-rail svg {
+  width: 17px;
+  height: 17px;
 }
 
 /* Draggable splitters */
@@ -373,34 +331,35 @@
 .tabs {
   display: flex;
   flex: 0 0 auto; /* stay visible above terminals-body / editor pane */
-  background: var(--panel);
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
-  padding: 0 4px;
-  gap: 1px;
+  padding: 0 6px;
+  gap: 2px;
   z-index: 3;
+  align-items: center;
+  height: var(--tab-h);
 }
 
 .tab {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
+  padding: 0 8px 0 10px;
   font-size: var(--fs-200);
-  border-radius: 0;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   white-space: nowrap;
   color: var(--muted);
-  border: 1px solid transparent;
-  border-bottom: none;
+  border: none;
   position: relative;
-  top: 0;
   /* Keep one busy tab from eating the whole strip — long commands/agent
      tasks are summarized in JS; ellipsis is the hard layout backstop. */
   max-width: min(280px, 42vw);
   min-width: 0;
   overflow: hidden;
   flex: 0 1 auto;
+  height: 26px;
 }
 .tab .tab-title {
   overflow: hidden;
@@ -418,34 +377,22 @@
   flex-shrink: 0;
 }
 .tab:hover {
-  background: var(--panel-2);
+  background: var(--hover);
   color: var(--fg);
 }
 
 .tab.active {
-  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  background: var(--selected);
   color: var(--fg);
-  border-color: transparent;
 }
-.tab.active::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 2px;
-  background: var(--accent);
-  border-radius: 2px 2px 0 0;
-}
-
 .tab.closed .tab-title {
   text-decoration: line-through;
   color: var(--muted);
 }
 
 .tab .dot {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--muted);
   display: inline-block;
@@ -501,8 +448,8 @@
 }
 
 .tab-close {
-  opacity: 0.5;
-  padding: 0 2px;
+  opacity: 0;
+  padding: 0;
   /* The pane-tab close is a real <button> now — strip the UA button chrome
      so it still looks like the old bare span. */
   background: transparent;
@@ -510,10 +457,23 @@
   font: inherit;
   color: inherit;
   cursor: pointer;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
 }
 .tab-close:hover {
   opacity: 1;
-  color: var(--danger);
+  color: var(--fg);
+  background: var(--hover);
+}
+
+.tab:hover .tab-close,
+.tab.active .tab-close,
+.tab-close:focus-visible {
+  opacity: 0.7;
+}
+.tab .tab-close:hover {
+  opacity: 1;
 }
 
 /* AGENT chip — browser panes created by the agent's browser_* tools. Tiny,
@@ -550,23 +510,32 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: transparent;
+  background: color-mix(in srgb, var(--fg) 11%, var(--bg));
   border: 0;
   font: inherit;
   color: var(--muted);
   cursor: pointer;
-  padding: 0 2px;
+  padding: 0;
   border-radius: 4px;
   opacity: 0;
+  width: 18px;
+  height: 18px;
+  position: absolute;
+  top: 4px;
+  right: 26px;
 }
 .tab:hover .tab-quick,
 .tab-quick:focus-visible {
-  opacity: 0.75;
+  opacity: 1;
 }
 .tab-quick:hover {
   opacity: 1;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 20%, var(--bg));
+}
+/* Over the title rather than beside it, so tabs keep their full label at rest. */
+.tab-quick:has(+ .tab-quick) {
+  right: 44px;
 }
 /* The split glyph is a vertical divider; rotate it for split-down. */
 .tab-quick.split-down svg {
@@ -680,7 +649,7 @@
   inset: 0;
   /* Height of a pane tab strip — the dropzone starts below it. Must match
      TAB_H in src/renderer/components/terminal/TerminalLayout.tsx. */
-  --tab-h: 28px;
+  --tab-h: 36px;
 }
 .term-layer {
   position: absolute;
@@ -764,13 +733,11 @@
   position: absolute;
   inset: 0;
   pointer-events: none;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 92%, transparent);
 }
-.pane-group.active::after {
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-.pane-group.active > .pane-tabstrip {
-  border-bottom-color: var(--accent);
+/* Splits already have a divider between them, so only mark the active pane, and
+   only when there is another pane it could be confused with. */
+.pane-group.active:not(:only-of-type)::after {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, var(--border));
 }
 .pane-tabstrip {
   position: absolute;
@@ -780,16 +747,15 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 0 4px;
-  background: var(--panel);
+  padding: 0 6px;
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
   overflow: hidden;
   pointer-events: auto;
   box-sizing: border-box;
 }
 .pane-tabstrip .tab {
-  top: 0;
-  height: 100%;
+  height: 26px;
 }
 .pane-dropzone {
   position: absolute;
@@ -808,7 +774,12 @@
   border: 1px solid var(--accent);
   border-radius: 2px;
   pointer-events: none;
-  transition: left 0.06s ease, top 0.06s ease, width 0.06s ease, height 0.06s ease, opacity 0.06s ease;
+  transition:
+    left 0.06s ease,
+    top 0.06s ease,
+    width 0.06s ease,
+    height 0.06s ease,
+    opacity 0.06s ease;
 }
 .split-handle {
   position: absolute;
@@ -913,10 +884,10 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 12px;
+  padding: 0 8px;
   min-height: var(--statusbar-h);
   height: var(--statusbar-h);
-  background: var(--panel);
+  background: var(--bg);
   border-top: 1px solid var(--border);
   font-size: var(--fs-100);
   color: var(--muted);
@@ -925,7 +896,7 @@
 .statusbar-cluster-c {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 .status-git {
@@ -936,158 +907,79 @@
 .statusbar-right {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 2px;
 }
 
 /* One-time first-run row: full width of the terminal column, under the group
    bar, so the steps line up instead of leaving a narrow card and empty space. */
 .welcome-hint {
-  position: relative;
-  z-index: 2;
   container-type: inline-size;
-  display: flex;
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-  margin: 0;
-  padding: 6px 10px;
+  flex: 0 0 auto;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
   font-size: var(--fs-200);
   color: var(--muted);
-  white-space: normal;
 }
-.welcome-hint-head {
+.welcome-hint-row {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-height: 26px;
-  flex: 0 0 auto;
+  gap: 4px;
+  height: 40px;
+  padding: 0 8px 0 14px;
 }
 .welcome-hint-title {
+  margin-right: 8px;
   color: var(--fg);
-  font-size: var(--fs-300);
-  font-weight: 650;
-  line-height: 1.2;
+  font-weight: 600;
+  white-space: nowrap;
 }
 .welcome-hint-keys {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-left: auto;
-  color: var(--muted);
+  gap: 14px;
+  margin: 0 8px 0 auto;
   font-size: var(--fs-100);
   white-space: nowrap;
 }
 .welcome-hint-keys span {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
 }
-/* kbd chips mirror .palette-foot kbd in panels.css. */
-.welcome-hint kbd {
-  font-family: var(--font-mono);
-  background: var(--panel-2);
-  border-radius: 4px;
-  padding: 1px 5px;
-  color: var(--fg);
-}
-.welcome-hint-close {
+.welcome-step {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 7px;
   height: 26px;
-  padding: 0 8px;
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font: inherit;
-  font-size: var(--fs-100);
+  padding: 0 9px;
   font-weight: 500;
-  color: var(--muted);
-  cursor: pointer;
-}
-.welcome-hint-close:hover {
   color: var(--fg);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  font-size: var(--fs-200);
+}
+.welcome-step:hover:not(:disabled) {
   background: var(--hover);
 }
-.welcome-cards {
-  display: flex;
-  flex: 1 1 auto;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-}
-.welcome-card {
-  display: inline-grid;
-  grid-template-columns: 22px auto auto;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  min-height: 30px;
-  padding: 3px 10px 3px 4px;
-  text-align: left;
-  font: inherit;
-  color: inherit;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  cursor: pointer;
-}
-.welcome-card:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
-  background: color-mix(in srgb, var(--accent) 12%, var(--panel-2));
-}
-.welcome-card:disabled {
+.welcome-step:disabled {
+  color: var(--muted);
   cursor: default;
-  opacity: 1;
-  color: inherit;
 }
-.welcome-card-icon {
-  width: 22px;
-  height: 22px;
+.welcome-step-mark {
   display: grid;
   place-items: center;
-  border-radius: var(--radius-sm);
-  background: var(--accent-quiet);
-  color: var(--accent);
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 50%;
 }
-.welcome-card.is-done .welcome-card-icon {
-  background: color-mix(in srgb, var(--ok) 18%, var(--panel));
+.welcome-step.is-done .welcome-step-mark {
   color: var(--ok);
-}
-.welcome-card-body {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.welcome-card-title {
-  color: var(--fg);
-  font-size: var(--fs-200);
-  font-weight: 600;
-  line-height: 1.2;
-}
-.welcome-card-copy {
-  color: color-mix(in srgb, var(--fg) 68%, var(--muted));
-  font-size: var(--fs-100);
-  line-height: 1.35;
-}
-/* The one-line strip shows titles only; the copy is kept as the button tooltip. */
-.welcome-card-copy {
-  display: none;
-}
-.welcome-card-state {
-  font-size: var(--fs-100);
-  font-weight: 650;
-  color: var(--accent);
-  white-space: nowrap;
-}
-.welcome-card.is-done .welcome-card-state {
-  color: var(--ok);
+  border-color: transparent;
+  background: color-mix(in srgb, var(--ok) 20%, transparent);
 }
 @container (max-width: 860px) {
   .welcome-hint-keys {
@@ -1097,9 +989,9 @@
     margin-left: auto;
   }
 }
-@container (max-width: 640px) {
-  .welcome-cards {
-    justify-content: flex-start;
+@container (max-width: 520px) {
+  .welcome-hint-title {
+    display: none;
   }
 }
 @keyframes welcome-hint-in {
@@ -1147,50 +1039,53 @@
 /* Clickable status pills (git / SSH / agent / transfers): strip the native
    button chrome, keep the cell look, add a hover affordance. */
 button.status-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
   font: inherit;
   color: inherit;
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  padding: 0 4px;
-  margin: 0 -2px;
+  border: none;
+  border-radius: 5px;
+  padding: 0 7px;
   cursor: pointer;
 }
-button.status-cell.status-link:hover {
+button.status-cell:hover:not(:disabled) {
   background: var(--hover);
-  border-color: var(--border);
   color: var(--fg);
 }
 button.status-cell.status-link:active {
   transform: translateY(1px);
 }
+button.status-cell:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 button.status-cell.status-toggle[aria-pressed='true'] {
   color: var(--fg);
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: var(--selected);
 }
 .status-transfers {
   color: var(--accent);
 }
 
+/* Where this pane runs: neutral text with a tinted icon. */
 .ctx {
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--panel-2);
+  padding: 0 7px;
   color: var(--fg);
 }
-.ctx-remote {
-  background: color-mix(in srgb, var(--accent) 14%, var(--panel));
+.ctx-remote svg {
+  color: var(--accent);
 }
-.ctx-local {
-  background: color-mix(in srgb, var(--ok) 14%, var(--panel));
+.ctx-local svg {
+  color: var(--ok);
 }
-.ctx-browser {
-  background: color-mix(in srgb, var(--status-warn) 14%, var(--panel));
+.ctx-browser svg {
+  color: var(--status-warn);
 }
 /* Shown while the host context probe is still in flight ("connecting…"). */
 .ctx-pending {
-  background: color-mix(in srgb, var(--tab-status-pending) 14%, var(--panel));
   color: var(--tab-status-pending);
 }
 .status-msg {
@@ -1261,12 +1156,14 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   cursor: pointer;
   font-size: 14px;
   line-height: 1;
-  padding: 2px 6px;
+  padding: 0;
   border-radius: var(--radius-sm);
   align-self: center;
   transition:
     background var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
+  width: 26px;
+  height: 26px;
 }
 /* Secondary pane controls stay quiet on inactive panes and appear when the pane
    is active, hovered, or has keyboard focus. The agent cluster always shows. */
@@ -1283,11 +1180,11 @@ button.status-cell.status-toggle[aria-pressed='true'] {
 .pane-focus:hover,
 .pane-tmux:hover,
 .pane-more:hover {
-  background: var(--panel-2);
+  background: var(--hover);
   color: var(--fg);
 }
 .pane-more[aria-expanded='true'] {
-  background: var(--panel-2);
+  background: var(--selected);
   color: var(--fg);
 }
 
@@ -1302,23 +1199,25 @@ button.status-cell.status-toggle[aria-pressed='true'] {
 .pane-agent-launch {
   display: inline-flex;
   align-items: stretch;
-  height: 22px;
-  border-radius: var(--radius);
-  overflow: hidden;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  overflow: visible;
   background: transparent;
-  border: 1px solid var(--border);
+  border: none;
 }
 .pane-agent-launch button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 1px;
+  gap: 6px;
   margin: 0;
   border: none;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  padding: 0 6px;
+  padding: 0 8px;
+  height: 26px;
+  border-radius: var(--radius-sm);
 }
 .pane-agent-launch button:hover:not(:disabled) {
   background: var(--hover);
@@ -1329,8 +1228,7 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   cursor: not-allowed;
 }
 .pane-agent-kind {
-  padding-right: 5px !important;
-  border-left: 1px solid color-mix(in srgb, var(--agent) 32%, var(--border)) !important;
+  padding-right: 7px !important;
 }
 .pane-agent-kind svg {
   transition: transform 0.12s ease;
@@ -1339,21 +1237,21 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   transform: rotate(180deg);
 }
 .pane-agent-name {
-  max-width: 84px;
+  max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
+  font-size: var(--fs-200);
+  font-weight: 500;
+  line-height: 1.3;
 }
 .pane-agent-glyph {
   display: inline-grid;
   place-items: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 2px;
-  border-radius: 5px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 4px;
   font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.02em;
@@ -1374,21 +1272,21 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   display: inline-flex;
   align-items: center;
   gap: 1px;
-  height: 22px;
-  padding: 0 2px 0 4px;
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  height: 26px;
+  padding: 0 2px 0 6px;
+  border-radius: var(--radius-sm);
+  background: var(--hover);
+  border: none;
 }
 .pane-agent.is-live .pane-agent-status {
-  color: var(--accent);
+  color: var(--fg);
 }
 .pane-agent-status {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 6px;
   color: var(--agent);
-  padding: 0 4px 0 2px;
+  padding: 0 6px 0 2px;
 }
 .pane-agent-btn {
   display: inline-flex;
@@ -1405,11 +1303,11 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   position: relative;
 }
 .pane-agent-btn:hover {
-  background: var(--panel-2);
+  background: var(--hover);
   color: var(--fg);
 }
 .pane-agent-stop {
-  color: var(--danger);
+  color: var(--muted);
 }
 .pane-agent-stop:hover {
   background: color-mix(in srgb, var(--danger) 14%, transparent);
@@ -1429,17 +1327,17 @@ button.status-cell.status-toggle[aria-pressed='true'] {
 .pane-agent-seg {
   display: inline-flex;
   align-items: center;
-  border-left: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
-  border-right: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
-  margin: 0 1px;
-  padding: 0 1px;
+  border-left: 1px solid var(--border-strong);
+  border-right: 1px solid var(--border-strong);
+  margin: 0 2px;
+  padding: 0 2px;
 }
 .pane-agent-seg .pane-agent-btn {
   border-radius: 4px;
 }
 .pane-agent-seg .pane-agent-btn.active {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-  color: var(--accent);
+  background: var(--selected);
+  color: var(--fg);
 }
 /* Approval review affordance — pulses until the operator acts. */
 .pane-agent-review {
@@ -1460,12 +1358,12 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   max-height: calc(100vh - 100px);
   overflow-y: auto;
   z-index: 80;
-  width: 196px;
-  padding: 6px;
+  width: 212px;
+  padding: 5px;
   border-radius: 10px;
   background: var(--panel);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-2, 0 12px 32px color-mix(in srgb, #000 28%, transparent));
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-pop);
 }
 .pane-agent-menu-group + .pane-agent-menu-group {
   margin-top: 6px;
@@ -1474,10 +1372,8 @@ button.status-cell.status-toggle[aria-pressed='true'] {
 }
 .pane-agent-menu-label {
   padding: 3px 8px 5px;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-size: var(--fs-100);
+  font-weight: 500;
   color: var(--muted);
 }
 .pane-agent-menu-item {
@@ -1485,21 +1381,21 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 5px 8px;
+  padding: 6px 8px;
   border: none;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
   color: var(--fg);
   cursor: pointer;
   text-align: left;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .pane-agent-menu-item:hover {
-  background: color-mix(in srgb, var(--agent) 14%, transparent);
+  background: var(--hover);
 }
 .pane-agent-menu-item.is-selected {
-  background: color-mix(in srgb, var(--agent) 18%, transparent);
+  background: var(--selected);
   color: var(--fg);
 }
 .pane-agent-menu-name {
@@ -1516,22 +1412,22 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   padding: 5px;
   border-radius: 10px;
   background: var(--panel);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-2, 0 12px 32px color-mix(in srgb, #000 28%, transparent));
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-pop);
 }
 .pane-menu-item {
   display: flex;
   align-items: center;
   width: 100%;
-  padding: 6px 9px;
+  padding: 6px 8px;
   border: none;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
   color: var(--fg);
   cursor: pointer;
   text-align: left;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .pane-menu-item:hover {
   background: var(--hover);
@@ -1595,7 +1491,7 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   align-items: center;
   gap: 2px;
   padding: 0 6px;
-  min-height: 26px;
+  min-height: 34px;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
@@ -1604,7 +1500,7 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
+  padding: 0 9px;
   font-size: var(--fs-200);
   font-weight: 500;
   color: var(--muted);
@@ -1613,13 +1509,14 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   border-radius: var(--radius-sm);
   cursor: pointer;
   white-space: nowrap;
+  height: 24px;
 }
 .group-tab:hover {
   color: var(--fg);
 }
 .group-tab.active {
   color: var(--fg);
-  background: color-mix(in srgb, var(--fg) 10%, transparent);
+  background: var(--selected);
 }
 .group-tab .group-icon {
   font-size: 12px;
@@ -1628,11 +1525,11 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   min-width: 16px;
   text-align: center;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 500;
   color: var(--muted);
-  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  background: none;
   border-radius: 9px;
-  padding: 1px 6px;
+  padding: 0;
 }
 .group-tab .group-close {
   font-size: 14px;
@@ -1656,7 +1553,7 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   flex: 0 0 auto;
   align-self: center;
   margin-bottom: 0;
-  padding: 3px 8px;
+  padding: 0 9px;
   font-size: var(--fs-200);
   font-weight: 500;
   color: var(--muted);
@@ -1664,6 +1561,7 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   cursor: pointer;
+  height: 24px;
 }
 .group-save:hover:not(:disabled) {
   color: var(--fg);
@@ -1697,7 +1595,7 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 4px 8px;
+  padding: 0 7px;
   font-size: 14px;
   line-height: 1;
   color: var(--muted);
@@ -1706,10 +1604,11 @@ button.status-cell.status-toggle[aria-pressed='true'] {
   border-radius: var(--radius-sm);
   cursor: pointer;
   user-select: none;
+  height: 24px;
 }
 .group-new:hover {
   color: var(--fg);
-  border-color: var(--accent);
+  background: var(--hover);
 }
 /* Prompt overlaid on an empty active tab. It sits next to .layout-wrap, whose
    inner .term-layer (z-index:1) / .chrome-layer (z-index:2) leak into the shared
@@ -1808,7 +1707,7 @@ textarea:focus {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   transition:
@@ -1831,17 +1730,18 @@ textarea:focus {
 .btn--danger,
 .btn--default,
 .btn--icon {
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   padding: 5px 12px;
   font-size: var(--fs-200);
   font-weight: 500;
-  background: var(--panel-2);
+  background: transparent;
   color: var(--fg);
   box-shadow: none;
+  line-height: 16px;
 }
 .btn--xs {
-  padding: 2px 7px;
+  padding: 1px 7px;
   font-size: 11px;
   gap: 4px;
 }
@@ -1885,7 +1785,7 @@ button.primary:hover:not(:disabled) {
 .btn.ghost,
 button.ghost {
   background: transparent;
-  border-color: var(--border);
+  border-color: transparent;
   color: var(--muted);
   box-shadow: none;
 }
@@ -1899,7 +1799,6 @@ button.ghost:hover:not(:disabled) {
    hover rule, so it looked dead next to primary/ghost/danger siblings. */
 .btn--default:hover:not(:disabled) {
   background: var(--hover);
-  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
 }
 .btn--danger,
 .btn.danger,
@@ -1950,7 +1849,7 @@ button.danger:hover:not(:disabled) {
 }
 .btn--default:disabled,
 .btn--icon:disabled {
-  background: var(--panel-2);
+  background: transparent;
   color: var(--muted);
 }
 
@@ -2013,9 +1912,9 @@ button.danger:hover:not(:disabled) {
    panel toggles). Always paired with aria-pressed in the component. */
 .btn.is-active,
 .btn--icon.is-active {
-  background: color-mix(in srgb, var(--accent) 18%, var(--panel-2));
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  color: var(--accent);
+  background: var(--selected);
+  border-color: transparent;
+  color: var(--fg);
 }
 
 /* ===========================================================================
@@ -2035,6 +1934,7 @@ button.danger:hover:not(:disabled) {
   content: attr(data-tip);
   position: absolute;
   z-index: 400;
+  width: max-content;
   max-width: 260px;
   padding: 5px 9px;
   font-size: 11.5px;
@@ -2043,8 +1943,8 @@ button.danger:hover:not(:disabled) {
   white-space: normal;
   text-align: center;
   color: var(--fg);
-  background: color-mix(in srgb, var(--panel-2) 92%, var(--bg));
-  border: 1px solid var(--border);
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-2);
   pointer-events: none;
@@ -2106,7 +2006,7 @@ button.danger:hover:not(:disabled) {
 .filepane-toolbar button.btn-row.danger:not(:disabled):hover {
   background: color-mix(in srgb, var(--danger) 16%, transparent);
   border-color: color-mix(in srgb, var(--danger) 55%, transparent);
-  color: color-mix(in srgb, var(--danger) 70%, #fff);
+  color: var(--danger);
 }
 
 /* Small square icon buttons (explorer header / pathbar). */

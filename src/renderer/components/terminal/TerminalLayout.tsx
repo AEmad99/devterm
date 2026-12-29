@@ -35,7 +35,7 @@ import TabStatusDot from './TabStatusDot'
 import { useEscapeKey } from '../../lib/useEscapeKey'
 import { canHibernateSession } from '../../lib/hibernate'
 
-const TAB_H = 28 // px height of a pane's tab strip — keep in sync with --tab-h
+const TAB_H = 36 // px height of a pane's tab strip — keep in sync with --tab-h
 
 // Centered, enlarged rect used for the magnified pane in focus mode. It sits
 // above the dimming backdrop (see .term-slot.focused / .focus-backdrop in CSS).

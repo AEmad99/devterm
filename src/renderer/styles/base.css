@@ -1,38 +1,42 @@
 :root {
   /* Core palette — overridden live per-theme by applyTheme() (lib/themes.ts).
-     The values here are the boot defaults (Tokyo Night) so first paint matches. */
-  --bg: #16161e;
-  --bg-term: #1a1b26;
-  --panel: #1a1b26;
-  --panel-2: #20212e;
-  --border: #2a2c3d;
-  --fg: #c0caf5;
-  --term-fg: #c0caf5;
-  --muted: #565f89;
-  --accent: #7aa2f7;
-  --accent-2: #bb9af7;
+     The values here are the boot defaults (DevTerm Dark) so first paint matches. */
+  --bg: #141414;
+  --bg-term: #181818;
+  --panel: #1c1c1c;
+  --panel-2: #262626;
+  --border: #2a2a2a;
+  --fg: #e4e4e4;
+  --term-fg: #d8d8d8;
+  --muted: #9a9a9a;
+  --accent: #81a1c1;
+  --accent-2: #a78bfa;
   --accent-fg: #0b0e14;
-  --selection: rgba(122, 162, 247, 0.3);
+  --selection: rgba(129, 161, 193, 0.3);
   /* Agent chrome follows the theme accent — applyTheme() keeps these in sync. */
   --agent: var(--accent);
-  --danger: #f7768e;
-  --ok: #9ece6a;
+  --danger: #f0616d;
+  --ok: #6fcf97;
 
   /* Tab-dot status colors — retinted per-theme in applyTheme(). */
-  --tab-status-warn: #e0af68;
-  --tab-status-error: #f7768e;
-  --tab-status-pending: #ff9e64;
-  --tab-status-attention: #9ece6a;
-  --tab-status-running: #7aa2f7;
-  --tab-status-unread: #bb9af7;
+  --tab-status-warn: #e5b567;
+  --tab-status-error: #f0616d;
+  --tab-status-pending: #e5b567;
+  --tab-status-attention: #6fcf97;
+  --tab-status-running: #7cb2f0;
+  --tab-status-unread: #b99cf5;
 
   /* Derived tokens — resolve against the live core vars, so they re-theme for
      free. color-mix is supported by the bundled Chromium. */
   --accent-quiet: color-mix(in srgb, var(--accent) 16%, var(--panel));
   --accent-soft: color-mix(in srgb, var(--accent) 24%, transparent);
   --accent-strong: color-mix(in srgb, var(--accent) 82%, var(--bg));
-  --hover: color-mix(in srgb, var(--fg) 8%, transparent);
-  --row-active: color-mix(in srgb, var(--accent) 14%, transparent);
+  --hover: color-mix(in srgb, var(--fg) 7%, transparent);
+  /* Selected rows and tabs: neutral, so the accent is left for what matters. */
+  --selected: color-mix(in srgb, var(--fg) 11%, transparent);
+  --row-active: var(--selected);
+  /* Between a hairline and a hover: outlines on controls. */
+  --border-strong: color-mix(in srgb, var(--fg) 14%, var(--border));
   --input-bg: color-mix(in srgb, var(--bg) 55%, var(--panel));
   --path-fg: color-mix(in srgb, var(--accent) 70%, var(--fg));
   --status-info: var(--accent);
@@ -51,10 +55,10 @@
   --git-untracked: var(--muted);
   --git-ignored: color-mix(in srgb, var(--muted) 60%, transparent);
 
-  /* Shape — tight, Windows Terminal / Ghostty. */
-  --radius-sm: 4px;
-  --radius: 6px;
-  --radius-lg: 8px;
+  /* Shape */
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 12px;
   --space-1: 2px;
   --space-2: 4px;
   --space-3: 6px;
@@ -64,17 +68,21 @@
   --fs-100: 11px;
   --fs-200: 12px;
   --fs-300: 13px;
-  --control-h: 24px;
+  --control-h: 26px;
   --titlebar-h: 36px;
-  --tab-h: 28px;
-  --statusbar-h: 22px;
+  --tab-h: 36px;
+  --statusbar-h: 26px;
   --focus-ring: 0 0 0 2px var(--accent-soft);
-  --font-mono: ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace;
-  --font-ui: 'Segoe UI', system-ui, -apple-system, sans-serif;
-  --shadow-color: color-mix(in srgb, var(--bg) 42%, #000);
-  --shadow-1: 0 1px 2px color-mix(in srgb, var(--shadow-color) 72%, transparent);
-  --shadow-2: 0 10px 30px color-mix(in srgb, var(--shadow-color) 66%, transparent);
-  --shadow-pop: 0 18px 48px color-mix(in srgb, var(--shadow-color) 78%, transparent);
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace;
+  --font-ui: 'Inter Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --shadow-strength: 1;
+  --shadow-color: rgb(0 0 0 / calc(var(--shadow-strength) * 100%));
+  --shadow-1: 0 1px 2px rgb(0 0 0 / calc(var(--shadow-strength) * 24%));
+  --shadow-2: 0 8px 24px rgb(0 0 0 / calc(var(--shadow-strength) * 36%));
+  --shadow-pop:
+    0 0 0 1px rgb(0 0 0 / calc(var(--shadow-strength) * 20%)),
+    0 24px 64px rgb(0 0 0 / calc(var(--shadow-strength) * 55%));
+  --scrim: rgb(0 0 0 / calc(20% + var(--shadow-strength) * 35%));
 
   --elevate-hi: color-mix(in srgb, var(--fg) 6%, transparent);
 
@@ -103,6 +111,21 @@ body,
   color: var(--fg);
   font-family: var(--font-ui);
   font-size: var(--fs-300);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Form controls don't inherit the page font by default, which left buttons in
+   Arial next to labels in the interface font. */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  letter-spacing: inherit;
+}
+
+::selection {
+  background: var(--selection);
 }
 
 /* Dark scrollbars everywhere */
@@ -111,13 +134,13 @@ body,
   height: 10px;
 }
 *::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--panel-2) 80%, var(--border));
+  background: color-mix(in srgb, var(--fg) 16%, transparent);
   border-radius: 5px;
-  border: 2px solid transparent;
+  border: 3px solid transparent;
   background-clip: padding-box;
 }
 *::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--panel-2) 60%, var(--fg));
+  background: color-mix(in srgb, var(--fg) 30%, transparent);
   background-clip: padding-box;
 }
 *::-webkit-scrollbar-corner {
@@ -208,7 +231,123 @@ select option {
   color: var(--fg);
 }
 
-/* --- segmented top-level view nav --- */
+/* Bare buttons that only carry a variant class. Without this they keep the
+   browser's raised grey border. */
+:where(button.ghost, button.primary, button.danger) {
+  padding: 5px 12px;
+  font-size: var(--fs-200);
+  font-weight: 500;
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+/* Native controls, redrawn so they match the theme. */
+input[type='checkbox'] {
+  appearance: none;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  padding: 0;
+  background: var(--input-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  cursor: pointer;
+}
+input[type='checkbox']::before {
+  content: '';
+  width: 8px;
+  height: 4px;
+  border: solid var(--accent-fg);
+  border-width: 0 0 1.6px 1.6px;
+  transform: translateY(-1px) rotate(-45deg);
+  opacity: 0;
+}
+input[type='checkbox']:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+input[type='checkbox']:checked::before {
+  opacity: 1;
+}
+input[type='checkbox']:disabled,
+input[type='range']:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+input[type='range'] {
+  appearance: none;
+  height: 16px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+input[type='range']:focus {
+  box-shadow: none;
+}
+input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--fg) 18%, transparent);
+}
+input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: var(--shadow-1);
+}
+input[type='range']:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+input[type='color'] {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+input[type='color']::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+input[type='color']::-webkit-color-swatch {
+  border: none;
+}
+select {
+  appearance: none;
+  padding-right: 26px !important;
+  /* A chevron drawn from two gradients, so it follows the theme's text colour.
+     Important: many panels set the `background` shorthand, which would erase it. */
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(-45deg, transparent 50%, var(--muted) 50%) !important;
+  background-position:
+    right 13px center,
+    right 9px center !important;
+  background-size: 4px 4px !important;
+  background-repeat: no-repeat !important;
+}
+.link-btn {
+  padding: 0;
+  background: none;
+  border: none;
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
 
 /* ===========================================================================
    Glass theme — frosted, translucent in-app surfaces. Enabled when a glass
@@ -296,4 +435,17 @@ select option {
 :root[data-glass='on'] .tab.active,
 :root[data-glass='on'] .group-tab.active {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+/* Keyboard keys look the same wherever they are shown. */
+kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  font-family: var(--font-ui);
+  font-size: var(--fs-100);
+  line-height: 15px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 4px;
 }

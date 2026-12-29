@@ -6,8 +6,8 @@ import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { useSessions, type Session } from '../../store/sessions'
-import { useSettings, type TerminalBg } from '../../store/settings'
-import { getTheme, xtermTheme, terminalHostColor, type Theme } from '../../lib/themes'
+import { currentTheme, useSettings, type TerminalBg, useTheme } from '../../store/settings'
+import { xtermTheme, terminalHostColor, type Theme } from '../../lib/themes'
 import { parseOsc7 } from '../../lib/osc7'
 import { createIdleChime, isAgentCommand, AGENT_ATTENTION_BODY } from '../../lib/attention'
 import { fitNow, fitSoon } from '../../lib/fit'
@@ -289,8 +289,8 @@ function TerminalView({ session, hibernated = false }: { session: Session; hiber
       })
     idleChimeRef.current = idleChime
 
-    const { terminalBg: bg, prefs, themeId } = useSettings.getState()
-    const theme = getTheme(themeId)
+    const { terminalBg: bg, prefs } = useSettings.getState()
+    const theme = currentTheme()
     const baseTheme: ITheme = xtermTheme(theme, bg)
     const term = new Terminal({
       fontFamily: prefs.fontFamily,
@@ -879,15 +879,14 @@ function TerminalView({ session, hibernated = false }: { session: Session; hiber
   // terminal. A theme swap repaints the whole ANSI palette; a background change
   // just re-tints the host and (if an image toggles) the terminal layer.
   const terminalBg = useSettings((s) => s.terminalBg)
-  const themeId = useSettings((s) => s.themeId)
+  const theme = useTheme()
   useEffect(() => {
     const term = termRef.current
     const host = hostRef.current
     if (!term || !host) return
-    const theme = getTheme(themeId)
     term.options.theme = xtermTheme(theme, terminalBg)
     applyHostBg(host, terminalBg, theme)
-  }, [terminalBg, themeId])
+  }, [terminalBg, theme])
 
   // Live-apply appearance/behavior prefs (font, cursor, scrollback, …). A font
   // change alters the character grid, so re-fit and push one backend resize.

@@ -1,6 +1,31 @@
-import { ipcMain, app, BrowserWindow, Notification } from 'electron'
-import { IPC } from '@shared/types'
+import { ipcMain, app, BrowserWindow, nativeTheme, Notification } from 'electron'
+import { readFileSync, writeFileSync } from 'fs'
+import { join } from 'path'
+import { IPC, type WindowAppearance } from '@shared/types'
 import { resolveAppIconPath } from '../app-icon'
+
+const DEFAULT_APPEARANCE: WindowAppearance = { dark: true, background: '#141414' }
+const appearanceFile = () => join(app.getPath('userData'), 'window-appearance.json')
+
+function parseAppearance(raw: unknown): WindowAppearance | null {
+  const value = raw as Partial<WindowAppearance> | null
+  if (!value || typeof value.dark !== 'boolean') return null
+  if (typeof value.background !== 'string' || !/^#[0-9a-f]{6}$/i.test(value.background)) return null
+  return { dark: value.dark, background: value.background }
+}
+
+/** Last theme's window colours, so a new window doesn't flash the wrong one. */
+export function loadWindowAppearance(): WindowAppearance {
+  let saved: WindowAppearance | null = null
+  try {
+    saved = parseAppearance(JSON.parse(readFileSync(appearanceFile(), 'utf8')))
+  } catch {
+    /* first run or unreadable file */
+  }
+  const appearance = saved ?? DEFAULT_APPEARANCE
+  nativeTheme.themeSource = appearance.dark ? 'dark' : 'light'
+  return appearance
+}
 
 /** Set by the renderer whenever editor buffers gain/lose unsaved changes. */
 let unsavedEditors = false
@@ -38,6 +63,24 @@ export function registerWindowIpc(getWin: () => BrowserWindow | null): void {
     }
     if (process.platform === 'darwin' && typeof win.setVibrancy === 'function') {
       win.setVibrancy(enabled ? 'under-window' : null)
+    }
+  })
+
+  let shown = ''
+  ipcMain.handle(IPC.windowSetAppearance, (_e, raw: unknown) => {
+    const appearance = parseAppearance(raw)
+    if (!appearance) return
+    // Dragging a colour in the theme editor repeats this call many times.
+    const next = JSON.stringify(appearance)
+    if (next === shown) return
+    shown = next
+    nativeTheme.themeSource = appearance.dark ? 'dark' : 'light'
+    const win = getWin()
+    if (win && !win.isDestroyed()) win.setBackgroundColor(appearance.background)
+    try {
+      writeFileSync(appearanceFile(), next)
+    } catch {
+      /* best-effort: only affects the first frame next time */
     }
   })
 

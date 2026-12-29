@@ -71,6 +71,7 @@ import { browserControl } from '../browser/control-instance'
 import type { SSHManager } from '../ssh/manager'
 import type { PtyManager } from '../pty/manager'
 import { broadcast } from './broadcast'
+import { loadWindowAppearance } from './window'
 import { loadAppIcon, resolveAppIconPath } from '../app-icon'
 import { AgentChatManager } from '../agent/chat/manager'
 import { clearWorkspaceFileCache, searchSessionWorkspaceFiles } from '../agent/workspace-files'
@@ -785,7 +786,11 @@ export function registerAgentIpc(
     }
   }
 
-  const findSshSessionForHistory = (hostLabel: string, connectionId?: string, lastLive?: string) => {
+  const findSshSessionForHistory = (
+    hostLabel: string,
+    connectionId?: string,
+    lastLive?: string
+  ) => {
     const liveIds = ssh.listSessionIds?.() ?? []
     if (lastLive && liveIds.includes(lastLive) && ssh.getContext(lastLive)) return lastLive
     for (const id of liveIds) {
@@ -1804,7 +1809,7 @@ export function registerAgentIpc(
       show: false,
       frame: true,
       transparent: false,
-      backgroundColor: '#16161e',
+      backgroundColor: loadWindowAppearance().background,
       title: hostLabel ? `Agent · ${hostLabel}` : 'DevTerm Agent',
       icon: resolveAppIconPath() ?? loadAppIcon(),
       autoHideMenuBar: true,

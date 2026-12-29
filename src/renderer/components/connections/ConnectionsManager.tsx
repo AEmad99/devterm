@@ -99,19 +99,28 @@ export default function ConnectionsManager({ onConnect }: { onConnect: () => voi
       <div className="manager-head">
         <h2>Saved connections</h2>
         <span className="spacer" />
-        <Button onClick={() => setKnownHostsOpen(true)}>Known hosts…</Button>
-        <Button
-          onClick={() => {
-            void importSshConfig().then(() => useSettings.getState().markFirstRun('importedSsh'))
-          }}
-          busy={importBusy}
-        >
-          Import SSH config
+        <Button size="sm" onClick={() => setKnownHostsOpen(true)}>
+          Known hosts
         </Button>
-        <Button variant="primary" onClick={() => setForm({})}>
-          <IconPlus size={15} />
-          New connection
-        </Button>
+        {saved.length > 0 && (
+          <>
+            <Button
+              size="sm"
+              onClick={() => {
+                void importSshConfig().then(() =>
+                  useSettings.getState().markFirstRun('importedSsh')
+                )
+              }}
+              busy={importBusy}
+            >
+              Import SSH config
+            </Button>
+            <Button size="sm" variant="primary" onClick={() => setForm({})}>
+              <IconPlus size={13} />
+              New
+            </Button>
+          </>
+        )}
       </div>
 
       {importHint && <div className="manager-hint">{importHint}</div>}
@@ -134,7 +143,14 @@ export default function ConnectionsManager({ onConnect }: { onConnect: () => voi
               <IconPlus size={15} />
               New connection
             </Button>
-            <Button onClick={() => void importSshConfig()} busy={importBusy}>
+            <Button
+              busy={importBusy}
+              onClick={() => {
+                void importSshConfig().then(() =>
+                  useSettings.getState().markFirstRun('importedSsh')
+                )
+              }}
+            >
               Import SSH config
             </Button>
           </div>
@@ -170,7 +186,7 @@ export default function ConnectionsManager({ onConnect }: { onConnect: () => voi
                 }
                 onDoubleClick={() => connect(c)}
                 actions={
-                  <Button variant="primary" onClick={() => connect(c)}>
+                  <Button onClick={() => connect(c)}>
                     <IconConnect size={14} />
                     Connect
                   </Button>

@@ -1395,6 +1395,7 @@ export const IPC = {
 
   // window appearance (glass/translucent material)
   windowSetGlass: 'window:set-glass',
+  windowSetAppearance: 'window:set-appearance',
   // attention: OS notification + taskbar flash when an agent/terminal wants the
   // operator and the window is in the background
   windowFlashAttention: 'window:flash-attention',
@@ -1859,6 +1860,12 @@ export interface DevTermApi {
      * (Electron ≥30); a no-op otherwise, where the CSS glass layer still applies.
      */
     setGlass(enabled: boolean): Promise<void>
+    /**
+     * Match the native window to the theme: dark or light title bar, and the
+     * colour shown before the first paint (remembered for the next start).
+     * Browser panes see the same light/dark preference.
+     */
+    setAppearance(appearance: WindowAppearance): Promise<void>
     /**
      * Pull the operator back to a backgrounded window: flash the taskbar button
      * and post an OS notification (clicking it focuses the window). A no-op when
@@ -2329,6 +2336,12 @@ export interface AutoReconnectPrefs {
   factor: number
 }
 
+export interface WindowAppearance {
+  dark: boolean
+  /** `#rrggbb`. */
+  background: string
+}
+
 /** A snapshot of the user's settings, suitable for export/import.
  *
  * Mirrors the full renderer `AppSettings` shape. Fields are optional so a
@@ -2341,6 +2354,8 @@ export interface AutoReconnectPrefs {
  */
 export interface SettingsSnapshot {
   themeId?: string
+  /** Operator themes. Opaque to main; the renderer validates every colour. */
+  customThemes?: unknown[]
   terminalBg?: TerminalBg
   prefs?: TerminalPrefs
   autoReconnect?: AutoReconnectPrefs

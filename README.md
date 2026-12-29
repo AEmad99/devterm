@@ -42,7 +42,7 @@ DevTerm runs the selected coding-agent CLI on your PC. For remote sessions, its 
 - **DevTerm Agent** — bundled multi-provider agent, plus Claude, Codex, Grok, OpenCode, Kimi, pi, Antigravity, Muse Code, and Cursor Agent. Dock, float, or hide the UI without killing the process. Remote host tools ride MCP on the same ssh2 connection; local agents work in the folder that terminal is in. Cockpit (Ctrl/Cmd+Alt+A) focuses, restarts, stops, and delegates local siblings. Select terminal or editor text → **Ask agent about this**.
 - **Session restore** — last-session groups come back with their terminals, scrollback tails, every browser tab, editors, agents, and ad-hoc SSH drafts. A machine with no history opens one group and one local terminal. Credentials stay in a safeStorage sidecar; missing secrets prompt. Background remotes connect on focus by default.
 - **Optional tray residency** — close-to-tray keeps local PTYs, SSH sessions, and agents alive while the window is hidden; explicit Quit performs normal cleanup. Reboot survival is not implied.
-- **Port forwards, dictation, themes, notify** — local `-L` and SOCKS `-D`, offline Whisper push-to-talk, nine themes (including Glass), performance presets, personal markdown skills, image-paste-to-agent, and an optional idle/approval webhook or Telegram notify.
+- **Port forwards, dictation, themes, notify** — local `-L` and SOCKS `-D`, offline Whisper push-to-talk, 26 themes (including Pitch Black and light themes) plus theme import and editing, performance presets, personal markdown skills, image-paste-to-agent, and an optional idle/approval webhook or Telegram notify.
 
 ![Git panel](resources/screens/git-panel.png)
 
