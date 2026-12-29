@@ -147,7 +147,7 @@ import { registerSnippetsIpc } from './ipc/snippets'
 import { registerHistoryIpc } from './ipc/history'
 import { registerDialogIpc } from './ipc/dialog'
 import { registerClipboardIpc } from './ipc/clipboard'
-import { registerWindowIpc, hasUnsavedEditors } from './ipc/window'
+import { registerWindowIpc, hasUnsavedEditors, loadWindowAppearance } from './ipc/window'
 import { registerFoundationIpc } from './ipc/foundation'
 import { registerGitIpc } from './ipc/git'
 import { registerTransfersIpc } from './ipc/transfers'
@@ -293,7 +293,7 @@ function createWindow(): void {
     // Layouts, edge snapping, minimize/maximize/close, and system-menu behavior.
     frame: true,
     transparent: false,
-    backgroundColor: '#16161e',
+    backgroundColor: loadWindowAppearance().background,
     title: 'DevTerm',
     // Prefer a filesystem path (ICO on Windows) over a NativeImage — the shell
     // picks the right size for the taskbar from the multi-res .ico.

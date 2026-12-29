@@ -10,7 +10,14 @@ import type {
   STTLanguage
 } from '@shared/types'
 import type { HotkeyId } from '../lib/hotkeys'
-import { applyTheme, getTheme } from '../lib/themes'
+import {
+  applyTheme,
+  DEFAULT_THEME_ID,
+  getTheme,
+  registerCustomThemes,
+  type Theme
+} from '../lib/themes'
+import { MAX_CUSTOM_THEMES, normalizeCustomThemes } from '../lib/theme-import'
 import { applyDensity } from '../lib/density'
 import {
   DEFAULT_HIBERNATE_AFTER_MS,
@@ -64,6 +71,8 @@ export interface TerminalPrefs {
 export interface AppSettings {
   /** Active theme id (see lib/themes.ts) — drives the terminal palette + app chrome. */
   themeId: string
+  /** Themes the operator imported or made, already validated. */
+  customThemes: Theme[]
   terminalBg: TerminalBg
   prefs: TerminalPrefs
   /** Auto-reconnect policy applied to remote SSH sessions when they drop. */
@@ -214,13 +223,10 @@ export interface AttentionSettings {
 
 export const DEFAULT_FONT_FAMILY = 'Cascadia Code, Consolas, "Courier New", monospace'
 
-// Inlined rather than imported from lib/themes to avoid a module cycle (themes
-// imports the TerminalBg type from here). Keep in sync with DEFAULT_THEME_ID.
-const DEFAULT_THEME_ID = 'tokyo-night'
-
 const DEFAULTS: AppSettings = {
   themeId: DEFAULT_THEME_ID,
-  terminalBg: { color: '#16181d', image: null, dim: 0.35 },
+  customThemes: [],
+  terminalBg: { color: '', image: null, dim: 0.35 },
   prefs: {
     fontSize: 14,
     fontFamily: DEFAULT_FONT_FAMILY,
@@ -305,6 +311,16 @@ function isAgentKind(value: unknown): value is AgentKind {
   return isBuiltinAgentKind(value) || isCustomAgentKind(value)
 }
 
+/**
+ * Up to 1.17 the default terminal background was this fixed colour, so every
+ * theme drew its terminal on the same grey. Nobody picked it; follow the theme.
+ */
+const LEGACY_TERMINAL_BG = '#16181d'
+
+function normalizeTerminalBg(bg: TerminalBg): TerminalBg {
+  return bg.color === LEGACY_TERMINAL_BG ? { ...bg, color: '' } : bg
+}
+
 function load(): AppSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
@@ -315,7 +331,8 @@ function load(): AppSettings {
     // future-added fields fall back cleanly.
     return {
       themeId: typeof parsed?.themeId === 'string' ? parsed.themeId : DEFAULTS.themeId,
-      terminalBg: { ...DEFAULTS.terminalBg, ...(parsed?.terminalBg ?? {}) },
+      customThemes: normalizeCustomThemes(parsed?.customThemes),
+      terminalBg: normalizeTerminalBg({ ...DEFAULTS.terminalBg, ...(parsed?.terminalBg ?? {}) }),
       prefs,
       autoReconnect: { ...DEFAULTS.autoReconnect, ...(parsed?.autoReconnect ?? {}) },
       attention: { ...DEFAULTS.attention, ...(parsed?.attention ?? {}) },
@@ -560,6 +577,13 @@ function normalizeAgentPreferences(raw: unknown): AgentPreferences {
 
 interface SettingsState extends AppSettings {
   setThemeId: (id: string) => void
+  /** Unsaved theme shown while it is being edited. Never persisted. */
+  themePreview: Theme | null
+  setThemePreview: (theme: Theme | null) => void
+  /** Add or replace custom themes (matched by id). Returns how many didn't fit. */
+  saveCustomThemes: (themes: Theme[]) => number
+  /** Delete a custom theme; falls back to the default if it was in use. */
+  removeCustomTheme: (id: string) => void
   setTerminalBg: (patch: Partial<TerminalBg>) => void
   setPrefs: (patch: Partial<TerminalPrefs>) => void
   setAutoReconnect: (patch: Partial<AutoReconnectSettings>) => void
@@ -616,6 +640,7 @@ interface SettingsState extends AppSettings {
 function persist(state: AppSettings): void {
   const payload: AppSettings = {
     themeId: state.themeId,
+    customThemes: state.customThemes,
     terminalBg: state.terminalBg,
     prefs: state.prefs,
     autoReconnect: state.autoReconnect,
@@ -664,8 +689,42 @@ function persist(state: AppSettings): void {
   }
 }
 
+const initial = load()
+registerCustomThemes(initial.customThemes)
+
 export const useSettings = create<SettingsState>((set, get) => ({
-  ...load(),
+  ...initial,
+  themePreview: null,
+
+  setThemePreview: (theme) => {
+    set({ themePreview: theme })
+    applyTheme(theme ?? getTheme(get().themeId))
+  },
+
+  saveCustomThemes: (themes) => {
+    const ids = new Set(themes.map((t) => t.id))
+    const all = [...get().customThemes]
+    for (const theme of themes) {
+      const at = all.findIndex((t) => t.id === theme.id)
+      if (at >= 0) all[at] = theme
+      else all.push(theme)
+    }
+    const customThemes = all.slice(0, MAX_CUSTOM_THEMES)
+    registerCustomThemes(customThemes)
+    set({ customThemes })
+    persist(snapshot(get()))
+    if (ids.has(get().themeId)) applyTheme(getTheme(get().themeId))
+    return all.length - customThemes.length
+  },
+
+  removeCustomTheme: (id) => {
+    const customThemes = get().customThemes.filter((t) => t.id !== id)
+    registerCustomThemes(customThemes)
+    const themeId = get().themeId === id ? DEFAULT_THEME_ID : get().themeId
+    set({ customThemes, themeId })
+    persist(snapshot(get()))
+    applyTheme(getTheme(themeId))
+  },
 
   setThemeId: (id) => {
     const firstRun = { ...get().firstRun, pickedTheme: true }
@@ -887,9 +946,16 @@ export const useSettings = create<SettingsState>((set, get) => ({
     // wipe fields the bundle didn't carry. Every field is independently
     // type-checked via the `??` fallbacks.
     const cur = get()
+    const customThemes = s.customThemes
+      ? normalizeCustomThemes([...cur.customThemes, ...normalizeCustomThemes(s.customThemes)])
+      : cur.customThemes
+    registerCustomThemes(customThemes)
     const next: AppSettings = {
       themeId: typeof s.themeId === 'string' ? s.themeId : cur.themeId,
-      terminalBg: s.terminalBg ? { ...cur.terminalBg, ...s.terminalBg } : cur.terminalBg,
+      customThemes,
+      terminalBg: s.terminalBg
+        ? normalizeTerminalBg({ ...cur.terminalBg, ...s.terminalBg })
+        : cur.terminalBg,
       prefs: s.prefs ? { ...cur.prefs, ...s.prefs } : cur.prefs,
       autoReconnect: s.autoReconnect
         ? { ...cur.autoReconnect, ...s.autoReconnect }
@@ -968,6 +1034,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
   reset: () => {
     set({
       themeId: DEFAULTS.themeId,
+      themePreview: null,
       terminalBg: DEFAULTS.terminalBg,
       prefs: DEFAULTS.prefs,
       autoReconnect: DEFAULTS.autoReconnect,
@@ -1001,7 +1068,8 @@ export const useSettings = create<SettingsState>((set, get) => ({
       pinned: DEFAULTS.pinned,
       lastConnectedAt: DEFAULTS.lastConnectedAt
     })
-    persist(DEFAULTS)
+    // Imported themes are the operator's own files, so a reset keeps them.
+    persist(snapshot(get()))
     void window.devterm.ssh.setReconnectPolicy?.(DEFAULTS.autoReconnect).catch(() => undefined)
   }
 }))
@@ -1018,11 +1086,34 @@ if (typeof window !== 'undefined' && window.devterm?.settingsIo) {
   })
 }
 
+/** The theme on screen right now: an unsaved edit if there is one, else the saved pick. */
+function shownTheme(s: SettingsState): Theme {
+  return s.themePreview ?? getTheme(s.themeId)
+}
+
+export const currentTheme = (): Theme => shownTheme(useSettings.getState())
+export const useTheme = (): Theme => useSettings(shownTheme)
+
+/**
+ * The floating agent window has its own copy of this store. Follow theme changes
+ * made in the main window (`storage` only fires in the other windows).
+ */
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key !== STORAGE_KEY || !e.newValue) return
+    const { themeId, customThemes, terminalBg } = load()
+    registerCustomThemes(customThemes)
+    useSettings.setState({ themeId, customThemes, terminalBg })
+    applyTheme(currentTheme())
+  })
+}
+
 /** Build a plain `AppSettings` snapshot from the live store (used by every
  * setter so we don't have to repeat the same set of fields on every call). */
 function snapshot(s: SettingsState): AppSettings {
   return {
     themeId: s.themeId,
+    customThemes: s.customThemes,
     terminalBg: s.terminalBg,
     prefs: s.prefs,
     autoReconnect: s.autoReconnect,

@@ -28,6 +28,11 @@
   font-size: 13px;
 }
 
+:root[data-dark='off'] .agent-chat-pane {
+  /* On light themes a lifted surface is lighter, not darker. */
+  --chat-pop: var(--panel);
+}
+
 .agent-chat-pane button {
   font: inherit;
   color: inherit;
@@ -89,7 +94,8 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
-  max-width: 100%;
+  /* The negative side margins would otherwise cut the title short. */
+  max-width: calc(100% + 8px);
   padding: 3px 8px;
   margin: -3px -4px;
   border: 1px solid transparent;
@@ -199,10 +205,8 @@
 
 .agent-chat-thread-group-label {
   padding: 6px 8px 3px;
-  font-size: 10.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: var(--fs-100);
+  font-weight: 500;
   color: var(--chat-muted);
 }
 

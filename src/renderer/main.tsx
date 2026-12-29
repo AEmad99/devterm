@@ -5,6 +5,7 @@ import { useSettings } from './store/settings'
 import { loadCustomAgents } from './store/custom-agents'
 import { applyTheme, getTheme } from './lib/themes'
 import { applyDensity } from './lib/density'
+import { loadBundledFonts } from './lib/fonts'
 import './styles.css'
 import '@xterm/xterm/css/xterm.css'
 
@@ -19,7 +20,7 @@ applyDensity(useSettings.getState().density)
 // SSH shells, and the interactive `pi` agent process (exit 0xC000013A). Our
 // panes own imperative side effects, so StrictMode does more harm than good.
 // Agent names and menus read the custom agents from the first paint on.
-void loadCustomAgents().then(() => {
+void Promise.all([loadCustomAgents(), loadBundledFonts()]).then(() => {
   ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
     <ErrorBoundary
       title="DevTerm hit an error"

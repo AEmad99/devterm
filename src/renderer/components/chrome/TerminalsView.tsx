@@ -10,6 +10,7 @@ import {
 } from 'react'
 import TerminalLayout from '../terminal/TerminalLayout'
 import GroupBar from './GroupBar'
+import Button from '../common/Button'
 import ConfirmDialog from '../common/ConfirmDialog'
 import Splitter from '../common/Splitter'
 import {
@@ -20,6 +21,7 @@ import {
   IconEdit,
   IconPlus,
   IconGrid,
+  IconCheck,
   IconClose,
   IconSplit,
   EmptyTerminalArt
@@ -118,8 +120,7 @@ export default function TerminalsView({
     }
     return {
       palette: label('palette'),
-      newTerminal: label('newTerminal'),
-      settings: label('settings')
+      newTerminal: label('newTerminal')
     }
   }, [keybindings])
   const openWelcomeAgent = () => {
@@ -140,28 +141,22 @@ export default function TerminalsView({
     {
       id: 'local',
       done: firstRun.localTerminal,
-      title: 'Local terminal',
+      title: 'Open a terminal',
       copy: 'A shell in this group, ready to type.',
-      action: 'Open',
-      icon: IconLocal,
       onClick: onNewTerminalInGroup ?? onNewTerminal
     },
     {
       id: 'ssh',
       done: firstRun.importedSsh,
-      title: 'SSH connection',
+      title: 'Add an SSH host',
       copy: 'Import SSH config or save a host.',
-      action: 'Add',
-      icon: IconRemote,
       onClick: onOpenConnections
     },
     {
       id: 'agent',
       done: firstRun.openedAgent,
-      title: 'DevTerm Agent',
+      title: 'Start the agent',
       copy: 'Runs on this PC and works over SSH.',
-      action: 'Start',
-      icon: IconAgent,
       onClick: openWelcomeAgent
     }
   ]
@@ -277,57 +272,45 @@ export default function TerminalsView({
       )}
       {!welcomeHintSeen && !zenMode && sessionCount > 0 && welcomeOpen && (
         <section className="welcome-hint" aria-label="Getting started">
-          <div className="welcome-hint-head">
-            <span className="welcome-hint-title">Getting started</span>
+          <div className="welcome-hint-row">
+            <span className="welcome-hint-title">Get started</span>
+            {welcomeSteps.map((step) => (
+              <button
+                key={step.id}
+                type="button"
+                className={`welcome-step${step.done ? ' is-done' : ''}`}
+                title={step.copy}
+                aria-label={step.done ? `${step.title} (done)` : step.title}
+                disabled={step.done || !step.onClick}
+                onClick={step.onClick}
+              >
+                <span className="welcome-step-mark" aria-hidden="true">
+                  {step.done && <IconCheck size={10} strokeWidth={3} />}
+                </span>
+                {step.title}
+              </button>
+            ))}
             <div className="welcome-hint-keys">
               {welcomeKeys.palette && (
                 <span>
-                  <kbd>{welcomeKeys.palette}</kbd> palette
+                  Commands <kbd>{welcomeKeys.palette}</kbd>
                 </span>
               )}
               {welcomeKeys.newTerminal && (
                 <span>
-                  <kbd>{welcomeKeys.newTerminal}</kbd> new terminal
-                </span>
-              )}
-              {welcomeKeys.settings && (
-                <span>
-                  <kbd>{welcomeKeys.settings}</kbd> settings
+                  New terminal <kbd>{welcomeKeys.newTerminal}</kbd>
                 </span>
               )}
             </div>
-            <button
-              type="button"
+            <Button
+              variant="icon"
               className="welcome-hint-close"
+              title="Hide getting started"
+              aria-label="Hide getting started"
               onClick={() => setWelcomeHintSeen(true)}
             >
-              <IconClose size={12} />
-              Dismiss
-            </button>
-          </div>
-          <div className="welcome-cards">
-            {welcomeSteps.map((step) => {
-              const Icon = step.icon
-              return (
-                <button
-                  key={step.id}
-                  type="button"
-                  className={`welcome-card${step.done ? ' is-done' : ''}`}
-                  title={step.copy}
-                  disabled={step.done || !step.onClick}
-                  onClick={step.onClick}
-                >
-                  <span className="welcome-card-icon">
-                    <Icon size={15} />
-                  </span>
-                  <span className="welcome-card-body">
-                    <span className="welcome-card-title">{step.title}</span>
-                    <span className="welcome-card-copy">{step.copy}</span>
-                  </span>
-                  <span className="welcome-card-state">{step.done ? 'Done' : step.action}</span>
-                </button>
-              )
-            })}
+              <IconClose size={13} />
+            </Button>
           </div>
         </section>
       )}

@@ -76,8 +76,9 @@ async function readSettingsSnapshot(): Promise<SettingsSnapshot> {
  */
 export function defaultSettingsSnapshot(): SettingsSnapshot {
   return {
-    themeId: 'tokyo-night',
-    terminalBg: { color: '#16181d', image: null, dim: 0.35 },
+    themeId: 'devterm-dark',
+    customThemes: [],
+    terminalBg: { color: '', image: null, dim: 0.35 },
     prefs: {
       fontSize: 14,
       fontFamily: 'Cascadia Code, Consolas, "Courier New", monospace',
@@ -155,6 +156,7 @@ export function mergeSnapshotWithDefaults(
   const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object'
   const out: SettingsSnapshot = { ...defaults }
   if (typeof raw.themeId === 'string') out.themeId = raw.themeId
+  if (Array.isArray(raw.customThemes)) out.customThemes = raw.customThemes.slice(0, 100)
   if (isObj(raw.terminalBg))
     out.terminalBg = { ...defaults.terminalBg, ...raw.terminalBg } as TerminalBg
   if (isObj(raw.prefs)) out.prefs = { ...defaults.prefs, ...raw.prefs } as TerminalPrefs

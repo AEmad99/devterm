@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ComponentType,
-  type CSSProperties
-} from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { useSettings } from '../../store/settings'
 import { useSessions } from '../../store/sessions'
 import { useShallow } from 'zustand/react/shallow'
@@ -17,7 +9,8 @@ import type {
   DefaultShellPref,
   PerformanceSnapshot
 } from '@shared/types'
-import { THEMES, getTheme, applyTheme, type Theme } from '../../lib/themes'
+import { getTheme, applyTheme } from '../../lib/themes'
+import ThemeSettings from './ThemeSettings'
 import { applyDensity } from '../../lib/density'
 import {
   HOTKEYS,
@@ -57,7 +50,7 @@ const CHANGELOG_URL = 'https://github.com/AEmad99/devterm/releases/latest'
 const FONT_PRESETS = [
   'Cascadia Code, Consolas, "Courier New", monospace',
   'Consolas, monospace',
-  'JetBrains Mono, monospace',
+  '"JetBrains Mono Variable", "JetBrains Mono", monospace',
   'Fira Code, monospace',
   'Menlo, Monaco, monospace',
   'Courier New, monospace'
@@ -65,7 +58,7 @@ const FONT_PRESETS = [
 
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
 
-type SettingsTab =
+export type SettingsTab =
   'general' | 'appearance' | 'terminal' | 'layout' | 'agent' | 'hotkeys' | 'dictation' | 'system'
 
 const TAB_TITLES: Record<SettingsTab, string> = {
@@ -123,68 +116,18 @@ const NAV_GROUPS: Array<{ label: string; tabs: SettingsTab[] }> = [
   { label: 'System', tabs: ['system'] }
 ]
 
-/** A live mini-preview of a theme: a tiny terminal window with a prompt + colours. */
-function ThemeSwatch({
-  theme,
-  active,
-  onPick
-}: {
-  theme: Theme
-  active: boolean
-  onPick: () => void
-}) {
-  const t = theme.terminal
-  return (
-    <button
-      className={`theme-swatch ${active ? 'active' : ''} ${theme.glass ? 'is-glass' : ''}`}
-      onClick={onPick}
-      title={theme.name}
-      aria-pressed={active}
-    >
-      <span
-        className="theme-swatch-preview"
-        style={
-          {
-            background: t.background,
-            borderColor: theme.chrome.border,
-            '--sw-accent': theme.chrome.accent,
-            '--sw-accent2': theme.chrome.accent2 ?? theme.chrome.accent
-          } as CSSProperties
-        }
-      >
-        <span className="tsw-glow" aria-hidden="true" />
-        <span className="tsw-line">
-          <span style={{ color: t.green }}>~</span>
-          <span style={{ color: t.blue }}>$</span>
-          <span style={{ color: t.foreground }}>npm</span>
-          <span style={{ color: t.yellow }}>run</span>
-        </span>
-        <span className="tsw-line">
-          <span style={{ color: t.magenta }}>git</span>
-          <span style={{ color: t.cyan }}>push</span>
-          <span className="tsw-caret" style={{ background: t.cursor }} />
-        </span>
-        <span className="tsw-dots">
-          {[t.red, t.green, t.yellow, t.blue, t.magenta, t.cyan].map((c, i) => (
-            <span key={i} style={{ background: c }} />
-          ))}
-        </span>
-      </span>
-      <span className="theme-swatch-name">
-        {theme.name}
-        {theme.glass && <span className="theme-tag">Glass</span>}
-      </span>
-    </button>
-  )
-}
-
 /**
  * Settings — overhauled 2-pane dialog with categorized sidebar, cards, and polished text.
  */
-export default function SettingsModal({ onClose }: { onClose: () => void }) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('general')
+export default function SettingsModal({
+  onClose,
+  initialTab = 'general'
+}: {
+  onClose: () => void
+  initialTab?: SettingsTab
+}) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab)
   const themeId = useSettings((s) => s.themeId)
-  const setThemeId = useSettings((s) => s.setThemeId)
   const terminalBg = useSettings((s) => s.terminalBg)
   const setTerminalBg = useSettings((s) => s.setTerminalBg)
   const prefs = useSettings((s) => s.prefs)
@@ -258,7 +201,11 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
   } | null>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
   // A nested confirm dialog owns Escape while it is open.
-  useEscapeKey(onClose, !confirmAction)
+  // Escape or a stray click must not throw away a theme being edited.
+  const dismiss = () => {
+    if (!useSettings.getState().themePreview) onClose()
+  }
+  useEscapeKey(dismiss, !confirmAction)
   useEffect(() => {
     // Focus trap: the settings dialog is a custom modal, so keep Tab inside it.
     const root = dialogRef.current
@@ -530,11 +477,6 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
     }
   }
 
-  const pickTheme = (id: string) => {
-    setThemeId(id)
-    applyTheme(getTheme(id))
-  }
-
   const chooseImage = async () => {
     setError(null)
     setBusy(true)
@@ -580,7 +522,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={dismiss}>
       <div
         ref={dialogRef}
         className="modal settings-modal-overhaul"
@@ -625,7 +567,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
                 setConfirmAction({
                   title: 'Reset all settings?',
                   message:
-                    'This restores every setting, theme, and keybinding to factory defaults. Saved connections, workspaces, and snippets are not affected.',
+                    'This restores every setting and keybinding to factory defaults, including the selected theme. Themes you added, saved connections, workspaces, and snippets are kept.',
                   confirmLabel: 'Reset defaults',
                   run: () => {
                     reset()
@@ -819,26 +761,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
             {/* 2. Appearance & Themes */}
             {activeTab === 'appearance' && (
               <div className="settings-tab-pane">
-                <div className="settings-card">
-                  <div className="settings-card-header">
-                    <h4>Color Theme</h4>
-                    <p className="settings-card-subtitle">
-                      Theme drives the terminal ANSI palette and full application chrome.
-                    </p>
-                  </div>
-                  <div className="settings-card-body">
-                    <div className="theme-grid">
-                      {THEMES.map((t) => (
-                        <ThemeSwatch
-                          key={t.id}
-                          theme={t}
-                          active={t.id === themeId}
-                          onPick={() => pickTheme(t.id)}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                </div>
+                <ThemeSettings onConfirm={setConfirmAction} />
 
                 <div className="settings-card">
                   <div className="settings-card-header">
@@ -995,7 +918,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
                           )}
                           {FONT_PRESETS.map((f) => (
                             <option key={f} value={f}>
-                              {f.split(',')[0]}
+                              {f.split(',')[0].replace(/"| Variable/g, '')}
                             </option>
                           ))}
                         </select>

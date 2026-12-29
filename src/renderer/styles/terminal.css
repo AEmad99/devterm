@@ -81,9 +81,7 @@
 .agent-mode {
   margin-left: auto;
   padding: 1px 8px;
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: var(--fs-100);
   color: var(--muted);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   border: 1px solid var(--border);
@@ -93,10 +91,8 @@
   flex: 0 0 auto;
   margin-left: 4px;
   padding: 2px 8px;
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: var(--fs-100);
+  font-weight: 500;
   color: var(--accent-fg);
   background: var(--accent);
   border: 1px solid var(--accent);
@@ -141,9 +137,7 @@
 }
 .policy-label {
   font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
+  font-weight: 500;
   color: var(--muted);
 }
 .policy-select {
@@ -331,10 +325,11 @@ body.agent-float-body,
   align-items: center;
   justify-content: space-between;
   padding: 4px 8px;
-  background: var(--panel-2);
-  border-bottom: 1px solid var(--border);
+  background: transparent;
+  border-bottom: none;
   font-weight: 600;
   font-size: var(--fs-200);
+  height: var(--tab-h);
 }
 .explorer-head button {
   background: var(--panel-2);
@@ -904,7 +899,7 @@ body.agent-float-body,
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono);
 }
 .as-row.sel {
   background: var(--row-active);
@@ -923,7 +918,7 @@ body.agent-float-body,
   color: var(--muted);
 }
 .as-hint kbd {
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono);
   background: var(--panel-2);
   border-radius: 4px;
   padding: 0 4px;
@@ -1144,10 +1139,8 @@ body.agent-float-body,
 }
 .tmux-picker-pill {
   flex: 0 0 auto;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
+  font-size: var(--fs-100);
+  font-weight: 500;
   color: var(--muted);
   background: color-mix(in srgb, var(--fg) 7%, transparent);
   border-radius: 999px;

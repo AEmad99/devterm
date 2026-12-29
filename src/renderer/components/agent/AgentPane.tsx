@@ -10,7 +10,7 @@ import type {
   PolicyMode
 } from '@shared/types'
 import { useSessions } from '../../store/sessions'
-import { useSettings } from '../../store/settings'
+import { currentTheme, useSettings, useTheme } from '../../store/settings'
 import { fitNow, fitSoon } from '../../lib/fit'
 import { createPtyResizeGate, keepTerminalFollowTail, waitForHostBox } from '../../lib/term-follow'
 import { attachRenderer, attachClipboard } from '../../lib/renderer'
@@ -25,13 +25,12 @@ import { agentSurface, runsOnlyOnHost, useCustomAgents } from '../../store/custo
 import { AGENT_BRIDGE_POLICY, agentKindLabel, injectAgentPrompt } from '../../lib/agent-ui'
 import { openAgentHistory, startFreshAgentSession } from '../../lib/agent-history-ui'
 import { createPromptInputCapture } from '../../lib/prompt-capture'
-import { getTheme, xtermTheme } from '../../lib/themes'
+import { xtermTheme } from '../../lib/themes'
 import { toast } from '../../store/toasts'
 
 const AgentChatPane = lazy(() => import('./AgentChatPane'))
 
-const ANSI_STRIP_RE =
-  /\x1b\][^\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<=>]*[!-/]*[@-~]|[\x00-\x1f\x7f]/g
+const ANSI_STRIP_RE = /\x1b\][^\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<=>]*[!-/]*[@-~]|[\x00-\x1f\x7f]/g
 
 function hasPrintableOutput(chunk: string): boolean {
   return chunk.replace(ANSI_STRIP_RE, '').trim().length > 0
@@ -154,7 +153,7 @@ function AgentTerminalPane({
   const pushFitRef = useRef<(() => void) | null>(null)
   const activeRef = useRef(active)
   activeRef.current = active
-  const themeId = useSettings((s) => s.themeId)
+  const theme = useTheme()
   const terminalBg = useSettings((s) => s.terminalBg)
   const [bridge, setBridge] = useState<BridgeState>('connecting')
   const [bridgeMessage, setBridgeMessage] = useState<string | undefined>()
@@ -228,8 +227,8 @@ function AgentTerminalPane({
   useEffect(() => {
     const term = terminalRef.current
     if (!term) return
-    term.options.theme = xtermTheme(getTheme(themeId), terminalBg)
-  }, [terminalBg, themeId])
+    term.options.theme = xtermTheme(theme, terminalBg)
+  }, [terminalBg, theme])
 
   useEffect(() => {
     const host = hostRef.current
@@ -247,10 +246,7 @@ function AgentTerminalPane({
       cursorBlink: true,
       cursorInactiveStyle: 'outline',
       allowProposedApi: true,
-      theme: (() => {
-        const { themeId: initialThemeId, terminalBg: initialBg } = useSettings.getState()
-        return xtermTheme(getTheme(initialThemeId), initialBg)
-      })()
+      theme: xtermTheme(currentTheme(), useSettings.getState().terminalBg)
     })
     terminalRef.current = term
     const fit = new FitAddon()
@@ -418,30 +414,30 @@ function AgentTerminalPane({
                   ? 'its own tools; browser via MCP'
                   : 'use the devterm MCP tools for host work; its own tools run on this computer'
               : activeExecMode === 'remote-native'
-              ? 'running directly on remote host over SSH'
-              : isLocal
-                ? kind === 'devterm' || kind === 'pi'
-                  ? 'native local tools; in-app browser via MCP'
-                  : 'native local tools; browser via MCP'
-                : kind === 'devterm'
-                  ? 'embedded multi-provider runtime, MCP-only host tools'
-                  : kind === 'claude'
-                    ? 'local file tools scratch-only'
-                    : kind === 'opencode'
-                      ? 'built-in tools off, MCP devterm server'
-                      : kind === 'kimi'
-                        ? 'use mcp__devterm__* tools for host work'
-                        : kind === 'grok'
-                          ? 'built-in tools off, MCP devterm server'
-                          : kind === 'codex'
+                ? 'running directly on remote host over SSH'
+                : isLocal
+                  ? kind === 'devterm' || kind === 'pi'
+                    ? 'native local tools; in-app browser via MCP'
+                    : 'native local tools; browser via MCP'
+                  : kind === 'devterm'
+                    ? 'embedded multi-provider runtime, MCP-only host tools'
+                    : kind === 'claude'
+                      ? 'local file tools scratch-only'
+                      : kind === 'opencode'
+                        ? 'built-in tools off, MCP devterm server'
+                        : kind === 'kimi'
+                          ? 'use mcp__devterm__* tools for host work'
+                          : kind === 'grok'
                             ? 'built-in tools off, MCP devterm server'
-                            : kind === 'antigravity'
-                              ? 'use mcp__devterm__* tools for host work'
-                              : kind === 'muse'
-                                ? 'Muse --yolo; built-in shell and writes off, MCP devterm server'
-                                : kind === 'cursor'
-                                  ? 'Cursor --yolo --approve-mcps; MCP devterm server'
-                                  : 'built-in tools off'
+                            : kind === 'codex'
+                              ? 'built-in tools off, MCP devterm server'
+                              : kind === 'antigravity'
+                                ? 'use mcp__devterm__* tools for host work'
+                                : kind === 'muse'
+                                  ? 'Muse --yolo; built-in shell and writes off, MCP devterm server'
+                                  : kind === 'cursor'
+                                    ? 'Cursor --yolo --approve-mcps; MCP devterm server'
+                                    : 'built-in tools off'
           term.write(
             activeExecMode === 'remote-native'
               ? `\x1b[90mRemote host CLI: ${isCustom ? label : kind} (${toolNote})\x1b[0m\r\n`
@@ -521,7 +517,9 @@ function AgentTerminalPane({
                 '\x1b[0m' +
                 '\x1b[?25h'
             )
-            term.write(`\r\n\x1b[90m[${isCustom ? label : kind} exited with code ${exitCode}]\x1b[0m\r\n`)
+            term.write(
+              `\r\n\x1b[90m[${isCustom ? label : kind} exited with code ${exitCode}]\x1b[0m\r\n`
+            )
           })
         )
         if (launch?.prompt && promptDelivered !== true && !reused) {
@@ -618,10 +616,15 @@ function AgentTerminalPane({
   }, [active])
 
   const mcpRejected =
-    bridge === 'listening' && typeof bridgeMessage === 'string' && /^Rejected MCP/i.test(bridgeMessage)
+    bridge === 'listening' &&
+    typeof bridgeMessage === 'string' &&
+    /^Rejected MCP/i.test(bridgeMessage)
   const pill = hostClosed
     ? { tone: 'down', text: 'Host disconnected' }
-    : executionMode === 'remote-native' && bridge !== 'exited' && bridge !== 'error' && bridge !== 'stopped'
+    : executionMode === 'remote-native' &&
+        bridge !== 'exited' &&
+        bridge !== 'error' &&
+        bridge !== 'stopped'
       ? bridge === 'connecting'
         ? { tone: 'busy', text: 'Connecting...' }
         : { tone: 'ok', text: 'Remote CLI' }

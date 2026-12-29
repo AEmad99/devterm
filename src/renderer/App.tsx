@@ -197,7 +197,7 @@ export default function App() {
   const [showPicker, setShowPicker] = useState(false)
   const [showGrid, setShowGrid] = useState(false)
   const [showSaveWs, setShowSaveWs] = useState(false)
-  const [showSettings, setShowSettings] = useState(false)
+  const [showSettings, setShowSettings] = useState<false | 'general' | 'appearance'>(false)
   const [showPalette, setShowPalette] = useState(false)
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [showAgents, setShowAgents] = useState(false)
@@ -627,7 +627,7 @@ export default function App() {
             break
           }
           case 'settings':
-            setShowSettings((v) => !v)
+            setShowSettings((v) => (v ? false : 'general'))
             break
           case 'nextTerminal':
             cycleTab(1)
@@ -956,7 +956,7 @@ export default function App() {
             filesHotkey={hotkeyLabel('toggleSidebar')}
             gitPanelOpen={gitPanelOpen}
             onToggleGit={() => setGitPanelOpen(!gitPanelOpen)}
-            onSettings={() => setShowSettings(true)}
+            onSettings={() => setShowSettings('general')}
             onShortcuts={() => setShowShortcuts(true)}
             dictateHotkey={dictateHotkeyLabel}
             hotkeyLabel={hotkeyLabel}
@@ -1121,14 +1121,17 @@ export default function App() {
           />
         )}
         {showConnect && <ConnectionForm onClose={() => setShowConnect(false)} />}
-        {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+        {showSettings && (
+          <SettingsModal initialTab={showSettings} onClose={() => setShowSettings(false)} />
+        )}
         {showPalette && (
           <CommandPalette
             onRun={() => setLibrary(null)}
             onClose={() => setShowPalette(false)}
             onCreateGrid={() => setShowGrid(true)}
             onNewRemote={() => setShowConnect(true)}
-            onSettings={() => setShowSettings(true)}
+            onSettings={() => setShowSettings('general')}
+            onThemes={() => setShowSettings('appearance')}
             onShortcuts={() => setShowShortcuts(true)}
             onGlobalSearch={() => setGlobalSearchOpen(true)}
             onAgents={() => setShowAgents(true)}
@@ -1144,7 +1147,9 @@ export default function App() {
           />
         )}
         {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} />}
-        {showAgents && <AgentsOverviewModal open={showAgents} onClose={() => setShowAgents(false)} />}
+        {showAgents && (
+          <AgentsOverviewModal open={showAgents} onClose={() => setShowAgents(false)} />
+        )}
         {globalSearchOpen && (
           <GlobalSearchModal
             isOpen={globalSearchOpen}

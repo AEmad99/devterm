@@ -44,6 +44,7 @@ import {
   IconLocal,
   IconRemote,
   IconSearch,
+  IconPalette,
   IconSettings,
   IconSnippet,
   IconSplit,
@@ -87,6 +88,7 @@ const ACTION_ICONS: Record<string, typeof IconGrid> = {
   agents: IconAgent,
   'ask-agent': IconAgent,
   settings: IconSettings,
+  themes: IconPalette,
   shortcuts: IconKeyboard
 }
 
@@ -166,6 +168,7 @@ export default function CommandPalette({
   onCreateGrid,
   onNewRemote,
   onSettings,
+  onThemes,
   onShortcuts,
   onGlobalSearch,
   onAgents,
@@ -179,6 +182,7 @@ export default function CommandPalette({
   /** Open the SSH connection form (optional action). */
   onNewRemote?: () => void
   onSettings?: () => void
+  onThemes?: () => void
   onShortcuts?: () => void
   onGlobalSearch?: () => void
   onPreview?: (kind: 'localhost' | 'forward' | 'folder') => void
@@ -204,6 +208,7 @@ export default function CommandPalette({
   // from an (intentionally) empty cache.
   const [clearNonce, setClearNonce] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
+  const pointerRef = useRef<{ x: number; y: number } | null>(null)
   const firstParamRef = useRef<HTMLInputElement>(null)
   const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -491,6 +496,13 @@ export default function CommandPalette({
         available: !!onSettings
       },
       {
+        id: 'themes',
+        title: 'Change color theme',
+        subtitle: 'Pick, import, or customize a theme',
+        kw: 'theme color appearance dark light black import',
+        available: !!onThemes
+      },
+      {
         id: 'shortcuts',
         title: 'Keyboard shortcuts',
         subtitle: 'View every shortcut',
@@ -507,7 +519,7 @@ export default function CommandPalette({
       score: 0
     }))
     if (!queryTrimmed) return mapped
-    return mapped
+    const matched = mapped
       .map((a) => {
         const def = visible.find((v) => v.id === a.id)
         const target = `${a.title} ${a.subtitle} ${def?.kw ?? ''}`
@@ -515,7 +527,9 @@ export default function CommandPalette({
         return scored ? { ...a, score: scored.score } : null
       })
       .filter(Boolean) as Extract<PaletteItem, { kind: 'action' }>[]
-  }, [queryTrimmed, onNewRemote, onSettings, onShortcuts, onGlobalSearch, onAgents])
+    // Best match first, like the other categories; ties keep the menu order.
+    return matched.sort((a, b) => b.score - a.score)
+  }, [queryTrimmed, onNewRemote, onSettings, onThemes, onShortcuts, onGlobalSearch, onAgents])
 
   // The union of "commands already saved as a snippet (any name)" — for the
   // ✓ indicator.
@@ -779,6 +793,9 @@ export default function CommandPalette({
         case 'settings':
           onSettings?.()
           break
+        case 'themes':
+          onThemes?.()
+          break
         case 'shortcuts':
           onShortcuts?.()
           break
@@ -933,7 +950,13 @@ export default function CommandPalette({
         className={`palette-row ${selected ? 'sel' : ''}`}
         data-selected={selected}
         title={isHistory ? item.command : undefined}
-        onMouseEnter={() => setSel(idx)}
+        onMouseMove={(e) => {
+          // Rows slide under a resting pointer while the list filters; only a
+          // real movement may take the selection from the keyboard.
+          const last = pointerRef.current
+          pointerRef.current = { x: e.screenX, y: e.screenY }
+          if (last && (last.x !== e.screenX || last.y !== e.screenY)) setSel(idx)
+        }}
         onClick={(e) => activate(item, !e.shiftKey)}
       >
         <span className="palette-row-icon">{rowIcon(item)}</span>

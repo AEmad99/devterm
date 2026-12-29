@@ -89,10 +89,12 @@ export default function SnippetsManager({ onRun }: { onRun?: () => void }) {
       <div className="manager-head">
         <h2>Snippets</h2>
         <span className="spacer" />
-        <Button variant="primary" onClick={() => setCreating(true)}>
-          <IconPlus size={15} />
-          New snippet
-        </Button>
+        {list.length > 0 && (
+          <Button size="sm" variant="primary" onClick={() => setCreating(true)}>
+            <IconPlus size={13} />
+            New
+          </Button>
+        )}
       </div>
 
       {error && (

@@ -223,23 +223,29 @@ const api: DevTermApi = {
       ipcRenderer.invoke(IPC.agentChatSend, opts),
     resume: (opts: AgentChatResumeOpts): Promise<AgentChatState> =>
       ipcRenderer.invoke(IPC.agentChatResume, opts),
-    abort: (sessionId: string): Promise<void> =>
-      ipcRenderer.invoke(IPC.agentChatAbort, sessionId),
+    abort: (sessionId: string): Promise<void> => ipcRenderer.invoke(IPC.agentChatAbort, sessionId),
     getState: (sessionId: string): Promise<AgentChatState | null> =>
       ipcRenderer.invoke(IPC.agentChatState, sessionId),
     clear: (sessionId: string) => ipcRenderer.send(IPC.agentChatClear, sessionId),
     close: (sessionId: string) => ipcRenderer.send(IPC.agentChatClose, sessionId),
     replyPermission: (sessionId: string, requestId: string, optionId: string | null) =>
       ipcRenderer.send(IPC.agentChatPermissionReply, sessionId, requestId, optionId),
-    onEvent: (sessionId, cb) =>
-      subscribe<AgentChatEvent>(`${IPC.agentChatEvent}:${sessionId}`, cb),
+    onEvent: (sessionId, cb) => subscribe<AgentChatEvent>(`${IPC.agentChatEvent}:${sessionId}`, cb),
     searchFiles: (opts): Promise<WorkspaceFileSearchResult> =>
       ipcRenderer.invoke(IPC.agentChatSearchFiles, opts),
     getCatalog: (opts): Promise<AgentChatCatalog> =>
       ipcRenderer.invoke(IPC.agentChatGetCatalog, opts),
-    setModel: (sessionId: string, model: string, kind?: AgentKind): Promise<AgentChatState | null> =>
+    setModel: (
+      sessionId: string,
+      model: string,
+      kind?: AgentKind
+    ): Promise<AgentChatState | null> =>
       ipcRenderer.invoke(IPC.agentChatSetModel, sessionId, model, kind),
-    setEffort: (sessionId: string, effort: string, kind?: AgentKind): Promise<AgentChatState | null> =>
+    setEffort: (
+      sessionId: string,
+      effort: string,
+      kind?: AgentKind
+    ): Promise<AgentChatState | null> =>
       ipcRenderer.invoke(IPC.agentChatSetEffort, sessionId, effort, kind),
     compact: (sessionId: string): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke(IPC.agentChatCompact, sessionId),
@@ -361,6 +367,8 @@ const api: DevTermApi = {
   },
   window: {
     setGlass: (enabled: boolean): Promise<void> => ipcRenderer.invoke(IPC.windowSetGlass, enabled),
+    setAppearance: (appearance): Promise<void> =>
+      ipcRenderer.invoke(IPC.windowSetAppearance, appearance),
     flashAttention: (notice: { title: string; body?: string; sessionId?: string }) =>
       ipcRenderer.send(IPC.windowFlashAttention, notice),
     onFocusSession: (cb) => subscribe<string>(IPC.windowFocusSession, cb),

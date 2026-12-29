@@ -5,6 +5,7 @@ import { useSettings } from './store/settings'
 import { loadCustomAgents } from './store/custom-agents'
 import { applyTheme, getTheme } from './lib/themes'
 import { applyDensity } from './lib/density'
+import { loadBundledFonts } from './lib/fonts'
 import AgentPane from './components/agent/AgentPane'
 import ErrorBoundary from './components/common/ErrorBoundary'
 import ConfirmActionModal from './components/modals/ConfirmActionModal'
@@ -119,7 +120,7 @@ function AgentFloatingApp() {
 }
 
 // Agent names and menus read the custom agents from the first paint on.
-void loadCustomAgents().then(() => {
+void Promise.all([loadCustomAgents(), loadBundledFonts()]).then(() => {
   ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
     <ErrorBoundary
       title="This agent window hit an error"

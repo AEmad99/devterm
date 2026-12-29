@@ -48,16 +48,6 @@
   }
 }
 
-/* Grow the active-tab underline in from its left edge. */
-@keyframes dt-underline {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
-  }
-}
-
 /* Magnified pane entrance — opacity + a small rise only. No scale: scaling a
    live terminal blurs its text, and the grid is already sized to the final
    rect (so xterm refits exactly once). */
@@ -144,12 +134,6 @@
   /* --- Command-palette rows: glide the selection highlight instead of snapping. --- */
   .palette-row {
     transition: background var(--dur-fast) ease;
-  }
-
-  /* --- Active-tab underline grows in instead of hard-cutting. --- */
-  .tab.active::after {
-    transform-origin: left center;
-    animation: dt-underline var(--dur) var(--ease-out) both;
   }
 
   /* --- New group tabs fade/rise in; hover/active colours transition. --- */

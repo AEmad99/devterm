@@ -3,6 +3,23 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## Unreleased
+
+### Added
+
+- **More themes.** 26 built-in themes, including two true-black ones (**Pitch Black** and **Neon Black**), GitHub, Monokai, Rosé Pine, Kanagawa, Everforest, Night Owl, Vesper, Synthwave, and the first light themes. New installs start with **DevTerm Dark**; existing installs keep the theme they have.
+- **Import, edit, and share themes.** Settings → Appearance takes theme files from VS Code, Cursor, Windows Terminal, iTerm2, Ghostty, kitty, or another DevTerm. Choose **Import theme** or drop the files on the list. **Customize** copies any theme and previews your changes as you make them. Your own themes can be exported and deleted. Hard-to-read text is adjusted automatically. **Change color theme** in the command palette opens the same page.
+
+### Changed
+
+- **Cleaner interface.** Tabs, side panels, dialogs, menus, settings, the Git panel, and agent chat share one quieter style with consistent spacing and controls. The interface font (Inter) and JetBrains Mono are now included. The first-run cards are a single slim row, and the title bar follows the theme.
+
+### Fixed
+
+- Changing the theme now also changes the terminal background. A background color you picked yourself is kept.
+- The command palette lists the best match first, and a resting mouse pointer no longer changes which command Enter runs.
+- A floating agent window follows theme changes.
+
 ## 1.17.1 — 2026-12-29
 
 ### Fixed
