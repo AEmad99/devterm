@@ -101,11 +101,6 @@ export default function AgentHistoryPanel({
     [liveSessions]
   )
 
-  const activeRemote = useMemo(() => {
-    const active = connectedRemotes.find((s) => s.id === activeSessionId)
-    return active ?? connectedRemotes[0]
-  }, [connectedRemotes, activeSessionId])
-
   const activeTerminal = useMemo(() => {
     const active = liveSessions.find(
       (s) => s.id === activeSessionId && !s.closed && s.kind !== 'browser'
@@ -167,6 +162,33 @@ export default function AgentHistoryPanel({
     },
     [refreshList]
   )
+
+  const scanAllRemotes = useCallback(async () => {
+    if (connectedRemotes.length === 0) return
+    if (connectedRemotes.length === 1) {
+      await scanRemoteHost(connectedRemotes[0].id, false)
+      return
+    }
+    setScanningRemote(true)
+    try {
+      let total = 0
+      for (const r of connectedRemotes) {
+        const res = await window.devterm.agentHistory.scanRemote(r.id)
+        total += res.sessions.length
+      }
+      await refreshList()
+      toast(
+        total > 0
+          ? `Found ${total} session${total === 1 ? '' : 's'} across ${connectedRemotes.length} remote hosts`
+          : `No external CLI sessions found across ${connectedRemotes.length} remote hosts`,
+        'info'
+      )
+    } catch (err) {
+      toast(`Remote scan failed: ${(err as Error).message}`, 'err')
+    } finally {
+      setScanningRemote(false)
+    }
+  }, [connectedRemotes, scanRemoteHost, refreshList])
 
   const refreshDetail = useCallback(
     async (id: string, autoHydrate = true) => {
@@ -335,36 +357,6 @@ export default function AgentHistoryPanel({
             ← Sessions
           </button>
           <span className="spacer" />
-          {canResumeOnHost && (
-            <Button
-              variant="ghost"
-              size="sm"
-              busy={resumingId === s.id}
-              title="Run this CLI natively on the remote host to continue its original transcript"
-              onClick={() => void handleResume(s, { executionMode: 'remote-native' })}
-            >
-              On host
-            </Button>
-          )}
-          {activeTerminal && (
-            <Button
-              variant="ghost"
-              size="sm"
-              busy={resumingId === s.id}
-              title={`Continue this conversation inside the active pane (${activeTerminal.title})`}
-              onClick={() => void handleResume(s, { targetSessionId: activeTerminal.id })}
-            >
-              Continue here
-            </Button>
-          )}
-          <Button
-            variant="primary"
-            size="sm"
-            busy={resumingId === s.id}
-            onClick={() => void handleResume(s)}
-          >
-            Continue
-          </Button>
           <button
             type="button"
             className="icon-btn"
@@ -422,6 +414,39 @@ export default function AgentHistoryPanel({
               {s.origin === 'local-native' && <span className="ah-badge is-origin">local cli</span>}
             </div>
           )}
+
+          <div className="ah-detail-actions">
+            <Button
+              variant="primary"
+              size="sm"
+              busy={resumingId === s.id}
+              onClick={() => void handleResume(s)}
+            >
+              Continue
+            </Button>
+            {activeTerminal && (
+              <Button
+                variant="ghost"
+                size="sm"
+                busy={resumingId === s.id}
+                title={`Continue this conversation inside the active pane (${activeTerminal.title})`}
+                onClick={() => void handleResume(s, { targetSessionId: activeTerminal.id })}
+              >
+                Continue here
+              </Button>
+            )}
+            {canResumeOnHost && (
+              <Button
+                variant="ghost"
+                size="sm"
+                busy={resumingId === s.id}
+                title="Run this CLI natively on the remote host to continue its original transcript"
+                onClick={() => void handleResume(s, { executionMode: 'remote-native' })}
+              >
+                On host
+              </Button>
+            )}
+          </div>
 
           <div className="ah-meta-sub">
             <span className="ah-meta-item">
@@ -552,15 +577,19 @@ export default function AgentHistoryPanel({
       <div className="manager-head">
         <h2>Agent History</h2>
         <div className="ah-head-actions">
-          {activeRemote && (
+          {connectedRemotes.length > 0 && (
             <Button
               variant="ghost"
               size="sm"
               busy={scanningRemote}
-              title={`Discover existing CLI sessions on ${activeRemote.context?.hostname || activeRemote.title}`}
-              onClick={() => void scanRemoteHost(activeRemote.id, false)}
+              title={
+                connectedRemotes.length === 1
+                  ? `Discover existing CLI sessions on ${connectedRemotes[0].context?.hostname || connectedRemotes[0].title}`
+                  : `Discover existing CLI sessions across ${connectedRemotes.length} connected SSH hosts`
+              }
+              onClick={() => void scanAllRemotes()}
             >
-              Scan remote
+              {connectedRemotes.length > 1 ? 'Scan remotes' : 'Scan remote'}
             </Button>
           )}
           <button
@@ -600,22 +629,23 @@ export default function AgentHistoryPanel({
             {tab}
           </button>
         ))}
-        {hostOptions.length > 1 && (
-          <select
-            className="ah-host-select"
-            aria-label="Filter by host"
-            value={hostFilter}
-            onChange={(e) => setHostFilter(e.target.value)}
-          >
-            <option value="">All hosts ({hostOptions.length})</option>
-            {hostOptions.map((h) => (
-              <option key={h} value={h}>
-                {h}
-              </option>
-            ))}
-          </select>
-        )}
       </div>
+
+      {hostOptions.length > 1 && (
+        <select
+          className="ah-host-select"
+          aria-label="Filter by host"
+          value={hostFilter}
+          onChange={(e) => setHostFilter(e.target.value)}
+        >
+          <option value="">All hosts ({hostOptions.length})</option>
+          {hostOptions.map((h) => (
+            <option key={h} value={h}>
+              {h}
+            </option>
+          ))}
+        </select>
+      )}
 
       <div className="ah-list-scroll">
         {loading ? (
@@ -656,6 +686,9 @@ export default function AgentHistoryPanel({
                       <span className="ah-badge is-origin">local cli</span>
                     )}
                   </div>
+                  {s.preview && <div className="ah-session-preview">{s.preview}</div>}
+                </div>
+                <div className="ah-session-foot">
                   <div className="ah-session-meta">
                     <span>{s.sessionKind === 'local' ? 'local' : s.hostLabel}</span>
                     <span>·</span>
@@ -671,30 +704,29 @@ export default function AgentHistoryPanel({
                       </>
                     )}
                   </div>
-                  {s.preview && <div className="ah-session-preview">{s.preview}</div>}
-                </div>
-                <div className="ah-session-actions" onClick={(e) => e.stopPropagation()}>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    busy={resumingId === s.id}
-                    onClick={() => void handleResume(s)}
-                    title="Continue this conversation in an agent pane"
-                  >
-                    Continue
-                  </Button>
-                  <button
-                    type="button"
-                    className="icon-btn danger"
-                    title="Delete saved session"
-                    aria-label="Delete saved session"
-                    onClick={() => {
-                      setConfirmDeleteId(s.id)
-                      onSelectId(s.id)
-                    }}
-                  >
-                    <IconTrash size={13} />
-                  </button>
+                  <div className="ah-session-actions" onClick={(e) => e.stopPropagation()}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      busy={resumingId === s.id}
+                      onClick={() => void handleResume(s)}
+                      title="Continue this conversation in an agent pane"
+                    >
+                      Continue
+                    </Button>
+                    <button
+                      type="button"
+                      className="icon-btn danger"
+                      title="Delete saved session"
+                      aria-label="Delete saved session"
+                      onClick={() => {
+                        setConfirmDeleteId(s.id)
+                        onSelectId(s.id)
+                      }}
+                    >
+                      <IconTrash size={13} />
+                    </button>
+                  </div>
                 </div>
               </li>
             ))}

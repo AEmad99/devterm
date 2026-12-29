@@ -217,9 +217,61 @@ export function registerAgentIpc(
     onChanged: scheduleHistoryNotify
   })
 
-  ipcMain.handle(IPC.agentHistoryList, (_e, filter?: AgentHistoryFilter) =>
-    historyStore.list(filter)
-  )
+  const remoteScanAt = new Map<string, number>()
+  const scanningRemotes = new Set<string>()
+  const REMOTE_SCAN_TTL_MS = 5 * 60 * 1000
+
+  const scanRemoteSession = async (sshSessionId: string): Promise<AgentHistoryRemoteScanResult> => {
+    if (!sshSessionId) {
+      return { discovered: 0, sessions: [], error: 'Missing SSH session id.' }
+    }
+    const ctx = ssh.getContext(sshSessionId)
+    if (!ctx) {
+      return { discovered: 0, sessions: [], error: 'SSH session is not connected.' }
+    }
+    const profile = ssh.getProfile(sshSessionId)
+    const hostKey = deriveAgentSessionId(sshSessionId, profile)
+    const hostLabel = profile
+      ? `${profile.username}@${profile.host}${profile.port && profile.port !== 22 ? `:${profile.port}` : ''}`
+      : ctx.hostname || 'remote'
+    const scanned = await scanRemoteAgentSessions(ssh, sshSessionId, {
+      hostKey,
+      hostLabel,
+      connectionId: profile?.id
+    })
+    remoteScanAt.set(sshSessionId, Date.now())
+    const upserted = historyStore.upsertRemoteDiscoveredSessions(scanned.sessions)
+    return {
+      discovered: upserted.length,
+      sessions: upserted,
+      ...(scanned.error ? { error: scanned.error } : {})
+    }
+  }
+
+  const triggerBackgroundRemoteScans = (): void => {
+    const liveIds = new Set(ssh.listSessionIds())
+    for (const id of remoteScanAt.keys()) {
+      if (!liveIds.has(id)) remoteScanAt.delete(id)
+    }
+    const now = Date.now()
+    for (const id of liveIds) {
+      if (scanningRemotes.has(id)) continue
+      const last = remoteScanAt.get(id) ?? 0
+      if (now - last < REMOTE_SCAN_TTL_MS) continue
+      if (!ssh.getContext(id)) continue
+      scanningRemotes.add(id)
+      void scanRemoteSession(id)
+        .catch(() => undefined)
+        .finally(() => {
+          scanningRemotes.delete(id)
+        })
+    }
+  }
+
+  ipcMain.handle(IPC.agentHistoryList, (_e, filter?: AgentHistoryFilter) => {
+    triggerBackgroundRemoteScans()
+    return historyStore.list(filter)
+  })
   ipcMain.handle(IPC.agentHistoryGet, (_e, id: string) =>
     typeof id === 'string' && id ? historyStore.get(id) : null
   )
@@ -235,26 +287,7 @@ export function registerAgentIpc(
       if (typeof sshSessionId !== 'string' || !sshSessionId) {
         return { discovered: 0, sessions: [], error: 'Missing SSH session id.' }
       }
-      const ctx = ssh.getContext(sshSessionId)
-      if (!ctx) {
-        return { discovered: 0, sessions: [], error: 'SSH session is not connected.' }
-      }
-      const profile = ssh.getProfile(sshSessionId)
-      const hostKey = deriveAgentSessionId(sshSessionId, profile)
-      const hostLabel = profile
-        ? `${profile.username}@${profile.host}${profile.port && profile.port !== 22 ? `:${profile.port}` : ''}`
-        : ctx.hostname || 'remote'
-      const scanned = await scanRemoteAgentSessions(ssh, sshSessionId, {
-        hostKey,
-        hostLabel,
-        connectionId: profile?.id
-      })
-      const upserted = historyStore.upsertRemoteDiscoveredSessions(scanned.sessions)
-      return {
-        discovered: upserted.length,
-        sessions: upserted,
-        ...(scanned.error ? { error: scanned.error } : {})
-      }
+      return scanRemoteSession(sshSessionId)
     }
   )
   ipcMain.handle(
@@ -775,8 +808,14 @@ export function registerAgentIpc(
   }
 
   const historyTools: HistoryToolsDeps = {
-    list: (filter) => historyStore.list(filter),
-    search: (opts) => historyStore.searchHistory(opts),
+    list: (filter) => {
+      triggerBackgroundRemoteScans()
+      return historyStore.list(filter)
+    },
+    search: (opts) => {
+      triggerBackgroundRemoteScans()
+      return historyStore.searchHistory(opts)
+    },
     get: async (id) => {
       const detail = historyStore.get(id)
       if (!detail) return null

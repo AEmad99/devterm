@@ -3,6 +3,15 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## 1.17.1 — 2026-12-29
+
+### Fixed
+
+- **Previous chats dropdown in Agent Chat is now visible and searchable.** A CSS cascade bug in `v1.17.0` pushed the header thread-switcher dropdown above the top edge of the chat pane where it was clipped out of view. The dropdown now opens cleanly below the header without horizontal clipping, includes a live filter box, groups sessions into **This computer / This host** and **Other hosts**, and updates live as connected SSH hosts finish scanning.
+- **History button in Agent Chat now opens the full sessions list** instead of jumping directly into the current session's detail view.
+- **Agent History panel styling and layout.** Replaced an undefined CSS variable (`--bg-elev`) on the host filter dropdown so it matches the active theme, aligned the panel header onto a single row, gave session cards full width for titles and previews, and moved the detail view's **Continue / Continue here / On host** buttons into a dedicated wrapping action bar.
+- **Automatic background remote SSH scanning and wider CLI discovery.** Connected SSH hosts are now scanned automatically in the background whenever history is listed (without needing to open the side rail first), Windows SSH remote scans now read up to 60 lines to extract chat titles and folders, local/remote discovery now covers Kimi (`~/.kimi/sessions`, `~/.kimi-code/sessions`, `agent-homes/kimi/sessions`) and CLI env home overrides, and resuming a remote-host chat hydrates its transcript even from a local or different-host pane.
+
 ## 1.17.0 — 2026-12-29
 
 ### Added

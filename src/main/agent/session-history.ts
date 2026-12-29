@@ -945,19 +945,39 @@ export class AgentHistoryStore {
   }
 
   private nativeSources(): NativeScanSource[] {
-    const sources: NativeScanSource[] = [
-      { dir: this.nativeSessionDir, kind: 'devterm', maxDepth: 2 },
-      // Persistent DevTerm-managed Codex home sessions.
-      { dir: join(this.baseDir, 'agent-homes', 'codex', 'sessions'), kind: 'codex', maxDepth: 4 },
-      ...this.extraNativeSources
-    ]
+    const sources: NativeScanSource[] = []
+    const seen = new Set<string>()
+    const add = (src: NativeScanSource) => {
+      const key = `${src.kind}:${src.dir.toLowerCase()}`
+      if (seen.has(key)) return
+      seen.add(key)
+      sources.push(src)
+    }
+
+    add({ dir: this.nativeSessionDir, kind: 'devterm', maxDepth: 2 })
+    // Persistent DevTerm-managed CLI homes.
+    add({ dir: join(this.baseDir, 'agent-homes', 'codex', 'sessions'), kind: 'codex', maxDepth: 4 })
+    add({ dir: join(this.baseDir, 'agent-homes', 'kimi', 'sessions'), kind: 'kimi', maxDepth: 4 })
+    for (const extra of this.extraNativeSources) add(extra)
+
     if (this.scanGlobalCliHomes) {
       const home = homedir()
-      sources.push(
-        { dir: join(home, '.pi', 'agent', 'sessions'), kind: 'pi', maxDepth: 2 },
-        { dir: join(home, '.claude', 'projects'), kind: 'claude', maxDepth: 2 },
-        { dir: join(home, '.codex', 'sessions'), kind: 'codex', maxDepth: 4 }
-      )
+      const piDir = process.env.PI_CODING_AGENT_DIR?.trim()
+      if (piDir) add({ dir: join(piDir, 'sessions'), kind: 'pi', maxDepth: 2 })
+      add({ dir: join(home, '.pi', 'agent', 'sessions'), kind: 'pi', maxDepth: 2 })
+
+      const claudeDir = process.env.CLAUDE_CONFIG_DIR?.trim()
+      if (claudeDir) add({ dir: join(claudeDir, 'projects'), kind: 'claude', maxDepth: 2 })
+      add({ dir: join(home, '.claude', 'projects'), kind: 'claude', maxDepth: 2 })
+
+      const codexHome = process.env.CODEX_HOME?.trim()
+      if (codexHome) add({ dir: join(codexHome, 'sessions'), kind: 'codex', maxDepth: 4 })
+      add({ dir: join(home, '.codex', 'sessions'), kind: 'codex', maxDepth: 4 })
+
+      const kimiHome = process.env.KIMI_CODE_HOME?.trim()
+      if (kimiHome) add({ dir: join(kimiHome, 'sessions'), kind: 'kimi', maxDepth: 4 })
+      add({ dir: join(home, '.kimi-code', 'sessions'), kind: 'kimi', maxDepth: 4 })
+      add({ dir: join(home, '.kimi', 'sessions'), kind: 'kimi', maxDepth: 4 })
     }
     return sources
   }

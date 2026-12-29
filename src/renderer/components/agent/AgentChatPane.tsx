@@ -242,6 +242,12 @@ export default function AgentChatPane({
     (s) => s.sessions.find((x) => x.id === sessionId)?.agentExecutionMode
   )
   const sessionTitle = useSessions((s) => s.sessions.find((x) => x.id === sessionId)?.title)
+  const sessionConnectionId = useSessions(
+    (s) => s.sessions.find((x) => x.id === sessionId)?.connectionId
+  )
+  const sessionHostname = useSessions(
+    (s) => s.sessions.find((x) => x.id === sessionId)?.context?.hostname
+  )
   const pendingLaunch = useSessions((s) => s.sessions.find((x) => x.id === sessionId)?.agentLaunch)
   const isLocal = (sessionKindOverride ?? sessionKindFromStore ?? 'remote') === 'local'
   const prefs = useSettings((s) => s.agentPreferences)
@@ -289,6 +295,7 @@ export default function AgentChatPane({
   const [selectedEffort, setSelectedEffort] = useState('')
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [threadMenuOpen, setThreadMenuOpen] = useState(false)
+  const [threadQuery, setThreadQuery] = useState('')
   const [recentThreads, setRecentThreads] = useState<AgentHistorySession[]>([])
   const [loadingThreads, setLoadingThreads] = useState(false)
   const [showJumpBottom, setShowJumpBottom] = useState(false)
@@ -395,14 +402,18 @@ export default function AgentChatPane({
   // A catalog for the previous agent must not leak into the new one.
   const kindCatalog = catalog?.kind === selectedKind ? catalog : null
 
+  const stateSeqRef = useRef(0)
+
   // Hydrate existing chat state and subscribe to live events with rAF delta batching
   useEffect(() => {
     let mounted = true
+    const reqSeq = ++stateSeqRef.current
     const flushEvents = () => {
       rafRef.current = null
       const batch = pendingEventsRef.current
       if (batch.length === 0) return
       pendingEventsRef.current = []
+      stateSeqRef.current += 1
       setChatState((prev) => applyChatEventBatch(prev, batch))
       for (let i = 0; i < batch.length; i++) {
         const ev = batch[i]
@@ -418,7 +429,7 @@ export default function AgentChatPane({
     void window.devterm.agentChat
       .getState(sessionId)
       .then((st) => {
-        if (!mounted || !st) return
+        if (!mounted || !st || stateSeqRef.current !== reqSeq) return
         setChatState(st)
         if (st.kind !== selectedKindRef.current) return
         if (st.model !== undefined) setSelectedModel(st.model)
@@ -570,6 +581,7 @@ export default function AgentChatPane({
       try {
         const nextKind = opts?.kind ?? selectedKindRef.current
         const nextMode = opts?.executionMode ?? execMode
+        stateSeqRef.current += 1
         const resumed = await window.devterm.agentChat.resume({
           sessionId,
           historyId,
@@ -607,20 +619,70 @@ export default function AgentChatPane({
     [sessionId, isLocal, execMode, cwd, mirrorToStore, setAgentUi, setAgentHistoryId]
   )
 
+  const refreshRecentThreads = useCallback(async (showLoading = false) => {
+    if (showLoading) setLoadingThreads(true)
+    try {
+      const list = await window.devterm.agentHistory.list()
+      setRecentThreads(list.slice(0, 60))
+    } catch {
+      setRecentThreads([])
+    } finally {
+      if (showLoading) setLoadingThreads(false)
+    }
+  }, [])
+
   const toggleThreadMenu = useCallback(() => {
     setThreadMenuOpen((open) => {
       const next = !open
       if (next) {
-        setLoadingThreads(true)
-        void window.devterm.agentHistory
-          .list()
-          .then((list) => setRecentThreads(list.slice(0, 14)))
-          .catch(() => setRecentThreads([]))
-          .finally(() => setLoadingThreads(false))
+        setThreadQuery('')
+        void refreshRecentThreads(true)
       }
       return next
     })
-  }, [])
+  }, [refreshRecentThreads])
+
+  useEffect(() => {
+    if (!threadMenuOpen) return
+    return window.devterm.agentHistory.onChanged(() => {
+      void refreshRecentThreads(false)
+    })
+  }, [threadMenuOpen, refreshRecentThreads])
+
+  const { thisHostThreads, otherHostThreads } = useMemo(() => {
+    const q = threadQuery.trim().toLowerCase()
+    const filtered = q
+      ? recentThreads.filter((s) =>
+          [s.title, s.hostLabel, s.cwd ?? '', s.kind, s.preview ?? '']
+            .join(' ')
+            .toLowerCase()
+            .includes(q)
+        )
+      : recentThreads
+    const isSameHost = (s: AgentHistorySession): boolean => {
+      if (isLocal) return s.sessionKind === 'local'
+      if (s.sessionKind !== 'remote') return false
+      if (sessionConnectionId && s.connectionId === sessionConnectionId) return true
+      if (
+        sessionHostname &&
+        (s.hostLabel === sessionHostname || s.hostLabel.endsWith(`@${sessionHostname}`))
+      ) {
+        return true
+      }
+      if (sessionTitle && s.hostLabel === sessionTitle) return true
+      return false
+    }
+    const localOrSame: AgentHistorySession[] = []
+    const others: AgentHistorySession[] = []
+    for (const s of filtered) {
+      if (isSameHost(s)) localOrSame.push(s)
+      else others.push(s)
+    }
+    return {
+      thisHostThreads: localOrSame.slice(0, 20),
+      otherHostThreads: others.slice(0, 20)
+    }
+  }, [recentThreads, threadQuery, isLocal, sessionConnectionId, sessionHostname, sessionTitle])
 
   // Consume one-time resume / fresh / delegated / selection launch payloads
   // both on initial mount and whenever Agent History clicks Resume on a live pane.
@@ -1405,50 +1467,114 @@ export default function AgentChatPane({
               <ChevronDown size={13} className="agent-chat-thread-caret" />
             </button>
             {threadMenuOpen && (
-              <div className="agent-chat-menu agent-chat-thread-menu is-start" role="menu">
+              <div className="agent-chat-thread-menu" role="menu">
                 <div className="agent-chat-thread-menu-head">
-                  <span>Continue a chat</span>
-                  <button
-                    type="button"
-                    className="agent-chat-thread-menu-all"
-                    onClick={() => {
-                      setThreadMenuOpen(false)
-                      openAgentHistory(chatState?.historyId)
-                    }}
-                  >
-                    All history
-                  </button>
+                  <span>Previous chats</span>
+                  <div className="agent-chat-thread-menu-actions">
+                    {!isEmpty && (
+                      <button
+                        type="button"
+                        className="agent-chat-thread-menu-all"
+                        onClick={() => {
+                          setThreadMenuOpen(false)
+                          handleClear()
+                        }}
+                      >
+                        New chat
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="agent-chat-thread-menu-all"
+                      onClick={() => {
+                        setThreadMenuOpen(false)
+                        openAgentHistory()
+                      }}
+                    >
+                      All history
+                    </button>
+                  </div>
                 </div>
+                <input
+                  type="text"
+                  autoFocus
+                  className="agent-chat-thread-search"
+                  placeholder="Filter by title, host, folder, or agent…"
+                  value={threadQuery}
+                  onChange={(e) => setThreadQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.stopPropagation()
+                      setThreadMenuOpen(false)
+                    }
+                  }}
+                />
                 {loadingThreads ? (
                   <div className="agent-chat-thread-menu-empty">Loading chats…</div>
-                ) : recentThreads.length === 0 ? (
-                  <div className="agent-chat-thread-menu-empty">No saved chats yet.</div>
+                ) : thisHostThreads.length === 0 && otherHostThreads.length === 0 ? (
+                  <div className="agent-chat-thread-menu-empty">
+                    {threadQuery.trim()
+                      ? 'No matching chats.'
+                      : 'No saved chats yet. Start chatting and your history will appear here.'}
+                  </div>
                 ) : (
                   <div className="agent-chat-thread-menu-list">
-                    {recentThreads.map((s) => {
-                      const isCurrent = chatState?.historyId === s.id
-                      return (
-                        <button
-                          key={s.id}
-                          type="button"
-                          role="menuitem"
-                          className={`agent-chat-menu-item${isCurrent ? ' is-active' : ''}`}
-                          onClick={() => void resumeChatById(s.id, { kind: s.kind })}
-                        >
-                          <span className="agent-chat-menu-icon">
-                            {s.sessionKind === 'local' ? <Laptop size={13} /> : <Server size={13} />}
-                          </span>
-                          <span className="agent-chat-menu-text">
-                            <span>{s.title}</span>
-                            <small>
-                              {s.sessionKind === 'local' ? 'local' : s.hostLabel} · {s.kind} ·{' '}
-                              {formatRelativeTime(s.updatedAt)}
-                            </small>
-                          </span>
-                          {isCurrent && <Check size={13} />}
-                        </button>
-                      )
-                    })}
+                    {[
+                      {
+                        label: isLocal ? 'This computer' : 'This host',
+                        items: thisHostThreads
+                      },
+                      {
+                        label: 'Other hosts',
+                        items: otherHostThreads
+                      }
+                    ]
+                      .filter((g) => g.items.length > 0)
+                      .map((group) => (
+                        <div key={group.label}>
+                          {(thisHostThreads.length > 0 && otherHostThreads.length > 0) && (
+                            <div className="agent-chat-thread-group-label">{group.label}</div>
+                          )}
+                          {group.items.map((s) => {
+                            const isCurrent = chatState?.historyId === s.id
+                            return (
+                              <button
+                                key={s.id}
+                                type="button"
+                                role="menuitem"
+                                className={`agent-chat-thread-row${isCurrent ? ' is-active' : ''}`}
+                                onClick={() => void resumeChatById(s.id, { kind: s.kind })}
+                              >
+                                <span className="agent-chat-thread-row-icon">
+                                  {s.sessionKind === 'local' ? (
+                                    <Laptop size={13} />
+                                  ) : (
+                                    <Server size={13} />
+                                  )}
+                                </span>
+                                <span className="agent-chat-thread-row-body">
+                                  <span className="agent-chat-thread-row-title">{s.title}</span>
+                                  <span className="agent-chat-thread-row-meta">
+                                    <span>{s.sessionKind === 'local' ? 'local' : s.hostLabel}</span>
+                                    <span>·</span>
+                                    <span>{s.kind}</span>
+                                    <span>·</span>
+                                    <span>{formatRelativeTime(s.updatedAt)}</span>
+                                  </span>
+                                  {s.preview && (
+                                    <span className="agent-chat-thread-row-preview">
+                                      {s.preview}
+                                    </span>
+                                  )}
+                                </span>
+                                {isCurrent && (
+                                  <Check size={13} className="agent-chat-thread-row-check" />
+                                )}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ))}
                   </div>
                 )}
               </div>
@@ -1476,7 +1602,7 @@ export default function AgentChatPane({
               className="agent-chat-icon-btn"
               title="Agent History"
               aria-label="Open Agent History"
-              onClick={() => openAgentHistory(chatState?.historyId)}
+              onClick={() => openAgentHistory()}
             >
               <History size={15} />
             </button>

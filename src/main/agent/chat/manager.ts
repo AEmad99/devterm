@@ -977,21 +977,26 @@ export class AgentChatManager {
     let detail = store.get(opts.historyId)
     if (!detail) throw new Error('Saved agent session not found.')
 
-    // If this session was discovered on a remote host and not hydrated yet, fetch it now.
+    // If this session was discovered on a remote host and not hydrated yet, fetch it now
+    // (using any matching live SSH connection, even when resuming from a local or other-host pane).
     if (
-      opts.sessionKind === 'remote' &&
       detail.session.origin === 'remote-host' &&
       detail.session.remoteTranscriptPath &&
       detail.entries.length === 0
     ) {
       try {
-        const raw = await fetchRemoteTranscriptContent(
-          this.deps.ssh,
-          opts.sessionId,
-          detail.session.remoteTranscriptPath
-        )
-        const hydrated = store.hydrateRemoteTranscript(opts.historyId, raw)
-        if (hydrated) detail = hydrated
+        if (this.deps.historyTools) {
+          const hydrated = await this.deps.historyTools.get(opts.historyId)
+          if (hydrated) detail = hydrated
+        } else if (opts.sessionKind === 'remote') {
+          const raw = await fetchRemoteTranscriptContent(
+            this.deps.ssh,
+            opts.sessionId,
+            detail.session.remoteTranscriptPath
+          )
+          const hydrated = store.hydrateRemoteTranscript(opts.historyId, raw)
+          if (hydrated) detail = hydrated
+        }
       } catch (err) {
         console.warn('[agent-chat] failed to hydrate remote transcript on resume:', err)
       }

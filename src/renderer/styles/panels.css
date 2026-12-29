@@ -5523,22 +5523,28 @@
   min-height: 0;
   gap: 8px;
 }
-.agent-history-panel .manager-head {
+.library-panel .agent-history-panel .manager-head {
   display: flex;
   flex-direction: row;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
+  margin-bottom: 2px;
 }
-.agent-history-panel .manager-head h2 {
+.library-panel .agent-history-panel .manager-head h2 {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
-  font-size: var(--fs-300);
+  font-size: 14px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ah-head-actions {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 4px;
-  margin-left: auto;
 }
 .ah-error-banner {
   padding: 6px 8px;
@@ -5557,16 +5563,19 @@
   gap: 4px;
 }
 .ah-host-select {
-  margin-left: auto;
-  max-width: 150px;
-  height: 24px;
-  padding: 0 6px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
   border-radius: 6px;
   border: 1px solid var(--border);
-  background: var(--bg-elev);
+  background: var(--bg);
   color: var(--fg);
-  font-size: 11px;
+  font-size: 12px;
   font-family: var(--font-ui);
+  outline: none;
+}
+.ah-host-select:focus {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 .ah-list-scroll,
 .ah-transcript {
@@ -5586,9 +5595,9 @@
 }
 .ah-session-row {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 9px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel-2);
@@ -5607,19 +5616,21 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 .ah-session-title,
 .ah-meta-title {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: var(--fs-200);
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--fg);
   min-width: 0;
 }
 .ah-title-text {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5689,16 +5700,34 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ah-session-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 2px;
+}
 .ah-session-actions {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
+  margin-left: auto;
 }
 .ah-detail-head {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+.ah-detail-head .spacer {
+  flex: 1 1 auto;
+}
+.ah-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
 }
 .ah-back-btn {
   font-weight: 600;
@@ -5706,8 +5735,8 @@
 .ah-meta-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 9px 10px;
+  gap: 8px;
+  padding: 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel-2);
