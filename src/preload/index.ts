@@ -24,6 +24,7 @@ import {
   type AgentProfile,
   type AgentChatCatalog,
   type AgentChatEvent,
+  type AgentChatResumeOpts,
   type AgentChatSendOpts,
   type AgentChatState,
   type AgentKind,
@@ -220,6 +221,8 @@ const api: DevTermApi = {
   agentChat: {
     send: (opts: AgentChatSendOpts): Promise<AgentChatState> =>
       ipcRenderer.invoke(IPC.agentChatSend, opts),
+    resume: (opts: AgentChatResumeOpts): Promise<AgentChatState> =>
+      ipcRenderer.invoke(IPC.agentChatResume, opts),
     abort: (sessionId: string): Promise<void> =>
       ipcRenderer.invoke(IPC.agentChatAbort, sessionId),
     getState: (sessionId: string): Promise<AgentChatState | null> =>

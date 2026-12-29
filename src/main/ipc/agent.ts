@@ -27,6 +27,7 @@ import {
 } from '@shared/types'
 import { McpBridge } from '../mcp/server'
 import type { ConfirmOutcome } from '../mcp/tools'
+import type { HistoryToolsDeps } from '../mcp/tools-history'
 import type { AgentHandoffInput } from '../mcp/tools-agent'
 import { buildAgentHandoffPrompt } from '../mcp/tools-agent'
 import { Policy } from '../mcp/policy'
@@ -73,7 +74,12 @@ import { broadcast } from './broadcast'
 import { loadAppIcon, resolveAppIconPath } from '../app-icon'
 import { AgentChatManager } from '../agent/chat/manager'
 import { clearWorkspaceFileCache, searchSessionWorkspaceFiles } from '../agent/workspace-files'
-import type { AgentChatSendOpts, AgentChatState, WorkspaceFileSearchResult } from '@shared/types'
+import type {
+  AgentChatResumeOpts,
+  AgentChatSendOpts,
+  AgentChatState,
+  WorkspaceFileSearchResult
+} from '@shared/types'
 
 interface AgentSession {
   bridge?: McpBridge
@@ -746,9 +752,67 @@ export function registerAgentIpc(
     }
   }
 
+  const findSshSessionForHistory = (hostLabel: string, connectionId?: string, lastLive?: string) => {
+    const liveIds = ssh.listSessionIds?.() ?? []
+    if (lastLive && liveIds.includes(lastLive) && ssh.getContext(lastLive)) return lastLive
+    for (const id of liveIds) {
+      const profile = ssh.getProfile(id)
+      const ctx = ssh.getContext(id)
+      if (!ctx) continue
+      if (connectionId && profile?.id === connectionId) return id
+      const label = profile
+        ? `${profile.username}@${profile.host}${profile.port && profile.port !== 22 ? `:${profile.port}` : ''}`
+        : ctx.hostname
+      if (
+        label === hostLabel ||
+        ctx.hostname === hostLabel ||
+        hostLabel.endsWith(`@${ctx.hostname}`)
+      ) {
+        return id
+      }
+    }
+    return undefined
+  }
+
+  const historyTools: HistoryToolsDeps = {
+    list: (filter) => historyStore.list(filter),
+    search: (opts) => historyStore.searchHistory(opts),
+    get: async (id) => {
+      const detail = historyStore.get(id)
+      if (!detail) return null
+      if (
+        detail.session.origin === 'remote-host' &&
+        detail.session.remoteTranscriptPath &&
+        detail.entries.length === 0
+      ) {
+        const sshId = findSshSessionForHistory(
+          detail.session.hostLabel,
+          detail.session.connectionId,
+          detail.session.lastLiveSessionId
+        )
+        if (sshId) {
+          try {
+            const raw = await fetchRemoteTranscriptContent(
+              ssh,
+              sshId,
+              detail.session.remoteTranscriptPath
+            )
+            const hydrated = historyStore.hydrateRemoteTranscript(id, raw)
+            if (hydrated) return hydrated
+          } catch {
+            /* return summary metadata if remote transcript cannot be read */
+          }
+        }
+      }
+      return detail
+    }
+  }
+
   const chatManager = new AgentChatManager({
     ssh,
     dataRoot,
+    historyStore,
+    historyTools,
     emitEvent: (sessionId, event) => {
       broadcast(`${IPC.agentChatEvent}:${sessionId}`, event)
     },
@@ -781,6 +845,11 @@ export function registerAgentIpc(
 
   ipcMain.handle(IPC.agentChatSend, async (_e, opts: AgentChatSendOpts): Promise<AgentChatState> =>
     chatManager.send(opts)
+  )
+
+  ipcMain.handle(
+    IPC.agentChatResume,
+    async (_e, opts: AgentChatResumeOpts): Promise<AgentChatState> => chatManager.resume(opts)
   )
 
   ipcMain.handle(IPC.agentChatAbort, async (_e, sessionId: string): Promise<void> => {
@@ -1124,6 +1193,14 @@ export function registerAgentIpc(
         ? { ...opts.preferences, resumeSessions: true }
         : opts.preferences
 
+    const crossHostBrief = historyStore.buildCrossHostContextBrief({
+      excludeHistoryId: historyPrep.session.id,
+      currentHostKey: defaultMemoryKey,
+      currentHostLabel: hostLabel,
+      hasMcpHistoryTools: executionMode !== 'remote-native',
+      toolPrefix: localBrowserToolPrefix(opts.kind)
+    })
+
     let bridge: McpBridge | undefined
     let spec: Awaited<ReturnType<typeof prepareAgentLaunch>> | undefined
     let historyDispose: (() => void) | undefined
@@ -1135,6 +1212,13 @@ export function registerAgentIpc(
 
     try {
       if (executionMode === 'remote-native') {
+        const remoteNativeAppend = [
+          !nativeResumeForCli ? historyPrep.continuityBrief : '',
+          crossHostBrief
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+          .slice(0, 3500)
         const cmdSpec = buildRemoteNativeAgentCommand({
           kind: opts.kind,
           os: context.os,
@@ -1145,6 +1229,7 @@ export function registerAgentIpc(
           freshSession: opts.freshSession,
           resumeNativeSessionId: nativeResumeForCli,
           initialPrompt: opts.initialPrompt,
+          appendSystemPrompt: remoteNativeAppend || undefined,
           start: resolveRemoteStart(opts.kind)
         })
         promptDelivered = cmdSpec.promptDelivered
@@ -1239,7 +1324,8 @@ export function registerAgentIpc(
                 agentHandoff: handoffOn,
                 toolPrefix: localBrowserToolPrefix(opts.kind)
               }),
-              historyPrep.continuityBrief
+              historyPrep.continuityBrief,
+              crossHostBrief
             ]
               .filter(Boolean)
               .join('\n\n')
@@ -1264,7 +1350,7 @@ export function registerAgentIpc(
         }
         const remoteBriefing = (builder: typeof buildAgentsMd) => {
           const base = builder(context, airGapped, cwds.get(opts.sessionId))
-          return historyPrep.continuityBrief ? `${base}\n\n${historyPrep.continuityBrief}` : base
+          return [base, historyPrep.continuityBrief, crossHostBrief].filter(Boolean).join('\n\n')
         }
         bridge = new McpBridge(
           {
@@ -1286,6 +1372,7 @@ export function registerAgentIpc(
             getCwd: () => cwds.get(opts.sessionId),
             confirm: (tool, detail) => confirm(opts.sessionId, tool, detail),
             browser: { service: browserControl(), enabled: browserOn },
+            history: historyTools,
             agentHandoff: isLocal
               ? {
                   enabled: handoffOn,
@@ -1314,6 +1401,12 @@ export function registerAgentIpc(
           preferences: effectivePreferences,
           sessionDir: join(dataRoot, 'agent-sessions'),
           sessionId: persistentSessionId,
+          sessionFile:
+            historyPrep.resumedFromHistory &&
+            (opts.kind === 'devterm' || opts.kind === 'pi') &&
+            historyPrep.session.nativeTranscriptPath
+              ? historyPrep.session.nativeTranscriptPath
+              : undefined,
           ...extras,
           approveProject: isLocal
         }

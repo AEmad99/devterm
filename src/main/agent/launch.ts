@@ -178,6 +178,8 @@ interface BuiltinLaunchOptions extends AgentLaunchExtras {
   preferences?: AgentPreferences
   sessionDir?: string
   sessionId?: string
+  /** Exact existing Pi JSONL transcript file to resume via `--session <path>`. */
+  sessionFile?: string
   /**
    * Write AGENTS.md into the overlay temp dir (remote default). Local native
    * launches skip this so the project's own AGENTS.md is what Pi loads.
@@ -216,7 +218,13 @@ function isolatedAgentArgs(
     args.push('--append-system-prompt', options.appendSystemPromptPath)
   }
   const preferences = options?.preferences
-  if (preferences?.resumeSessions && options?.sessionDir && options.sessionId) {
+  if (options?.sessionFile && existsSync(options.sessionFile)) {
+    args.push('--session', options.sessionFile)
+  } else if (
+    (preferences?.resumeSessions || options?.resumeSessions) &&
+    options?.sessionDir &&
+    options.sessionId
+  ) {
     args.push('--session-dir', options.sessionDir, '--session-id', options.sessionId)
   } else {
     args.unshift('--no-session')

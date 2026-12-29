@@ -558,6 +558,10 @@ export class SSHManager {
     return this.sessions.get(sessionId)?.profile
   }
 
+  listSessionIds(): string[] {
+    return [...this.sessions.keys()]
+  }
+
   async connect(profile: SSHProfile): Promise<SSHConnectResult> {
     const id = profile.id || randomUUID()
     const onStatus = (s: SSHStatus) => this.fireStatus(id, s)

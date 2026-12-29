@@ -3,6 +3,18 @@
 All notable changes to DevTerm are documented here. The most recent section is
 at the top. Dates are ISO `YYYY-MM-DD`.
 
+## 1.17.0 — 2026-12-29
+
+### Added
+
+- **Continue previous agent chats.** Every chat in the Agent Chat view is now saved with its messages, tool steps, title, and native CLI session ID. Click **Continue** (or **Continue here**) in Agent History, or click the thread title in the chat header to switch to a recent chat from any host. DevTerm restores the prior messages in the timeline and resumes the underlying agent session (Pi `--session`, ACP `session/load`, or Claude/Codex `--resume`), falling back automatically to a continuity brief if the CLI cannot resume natively or when switching agents. Active chats also restore across app restarts.
+- **Cross-host session context for every agent.** Agents now receive a bounded digest of recent sessions across this computer and all SSH hosts, and have read-only MCP tools (`list_agent_sessions`, `search_agent_history`, `read_agent_session`) to inspect and search past chats on any host. Unfetched remote-host transcripts are hydrated automatically when a matching SSH session is connected.
+- **Host filter and automatic remote scanning in Agent History.** Agent History now scans all connected SSH sessions automatically and lets you filter past chats by host.
+
+### Fixed
+
+- **Agent History now records Chat-mode conversations.** Previously, prompts, replies, and titles sent in the default Chat view were silently dropped from Agent History, and clicking Resume from Agent History had no effect in Chat mode.
+
 ## 1.16.0 — 2026-12-28
 
 ### Added

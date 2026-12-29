@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto'
-import { mkdirSync } from 'fs'
+import { existsSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import { quickTitle } from '@shared/chat-title'
 import { isCustomAgentKind, MAX_CHAT_FILES, MAX_CHAT_IMAGES } from '@shared/types'
@@ -14,6 +14,7 @@ import type {
   AgentChatPart,
   AgentChatPermissionRequest,
   AgentChatProtocol,
+  AgentChatResumeOpts,
   AgentChatSendOpts,
   AgentChatSlashCommand,
   AgentChatState,
@@ -36,9 +37,15 @@ import {
 import { localFilePaths, promptWithFiles, saveChatFile, uploadChatFiles } from './files'
 import { Policy } from '../../mcp/policy'
 import type { ConfirmOutcome } from '../../mcp/tools'
+import type { HistoryToolsDeps } from '../../mcp/tools-history'
 import { browserControl } from '../../browser/control-instance'
 import type { SSHManager } from '../../ssh/manager'
 import * as approvalRules from '../approval-rules'
+import {
+  AgentHistoryStore,
+  buildMessagesContinuityBrief
+} from '../session-history'
+import { fetchRemoteTranscriptContent } from '../remote-sessions'
 import {
   buildAgentsMd,
   deriveAgentSessionId,
@@ -143,6 +150,18 @@ interface ChatRuntime {
   error?: string
   nativeSessionId?: string
   historyId?: string
+  /** Stable Pi session id bound to this chat thread. */
+  piSessionId?: string
+  /** Exact existing Pi transcript path to resume via `--session <path>`. */
+  piSessionPath?: string
+  /** Continuity brief from a resumed chat or mid-thread agent switch. */
+  pendingResumeBrief?: string
+  /** True when `nativeSessionId` came from resuming a saved history record. */
+  resumedFromNative?: boolean
+  /** True once one-time turn-1 prompt context has been delivered to a process. */
+  contextInjected?: boolean
+  /** Tool call ids already logged to AgentHistoryStore so we never duplicate rows. */
+  recordedToolCalls: Set<string>
   model?: string
   effort?: string
   availableModels?: AgentChatModelOption[]
@@ -172,6 +191,8 @@ export interface AgentChatManagerDeps {
   dataRoot: string
   emitEvent: (sessionId: string, event: AgentChatEvent) => void
   confirmTool: (sessionId: string, tool: string, detail: string) => Promise<ConfirmOutcome>
+  historyStore?: AgentHistoryStore
+  historyTools?: HistoryToolsDeps
   recordPrompt?: (sessionId: string, prompt: string) => void
   recordAssistant?: (sessionId: string, text: string) => void
   recordTitle?: (sessionId: string, title: string) => void
@@ -785,6 +806,99 @@ export class AgentChatManager {
     this.deps.emitEvent(rt.sessionId, { type: 'state', state: this.snapshot(rt) })
   }
 
+  private resolveHostIdentity(
+    sessionId: string,
+    sessionKind: 'local' | 'remote',
+    cwd?: string,
+    fallbackTitle?: string
+  ): { memoryKey: string; hostLabel: string; connectionId?: string } {
+    if (sessionKind === 'local') {
+      const spawnCwd = resolveLocalSpawnCwd(cwd)
+      return {
+        memoryKey: deriveLocalAgentSessionId(spawnCwd),
+        hostLabel: 'local'
+      }
+    }
+    const profile = this.deps.ssh.getProfile?.(sessionId)
+    const ctx = this.deps.ssh.getContext?.(sessionId)
+    const memoryKey = deriveAgentSessionId(sessionId, profile)
+    const hostLabel = profile
+      ? `${profile.username}@${profile.host}${profile.port && profile.port !== 22 ? `:${profile.port}` : ''}`
+      : ctx?.hostname || fallbackTitle || 'remote'
+    return {
+      memoryKey,
+      hostLabel,
+      connectionId: profile?.id
+    }
+  }
+
+  private ensureHistoryRecord(
+    rt: ChatRuntime,
+    opts: Pick<AgentChatSendOpts, 'title' | 'model' | 'preferences'>,
+    initialPrompt: string
+  ): void {
+    const store = this.deps.historyStore
+    if (!store || rt.historyId) return
+    const { memoryKey, hostLabel, connectionId } = this.resolveHostIdentity(
+      rt.sessionId,
+      rt.sessionKind,
+      rt.cwd,
+      opts.title
+    )
+    const prep = store.prepareLaunch({
+      liveSessionId: rt.sessionId,
+      kind: rt.kind,
+      sessionKind: rt.sessionKind,
+      defaultMemoryKey: memoryKey,
+      hostLabel,
+      connectionId,
+      cwd: rt.cwd,
+      model: rt.model ?? opts.model ?? (isCustomAgentKind(rt.kind) ? undefined : opts.preferences?.model),
+      initialPrompt: initialPrompt || undefined,
+      resumeSessions: false,
+      freshSession: true
+    })
+    rt.historyId = prep.session.id
+    rt.piSessionId = prep.nativeSessionId
+  }
+
+  private buildSessionExtraContext(
+    rt: ChatRuntime,
+    opts: { isLocal: boolean; isRemoteNative: boolean; includeResumeBrief: boolean }
+  ): string {
+    const parts: string[] = []
+    if (opts.includeResumeBrief && rt.pendingResumeBrief) {
+      parts.push(rt.pendingResumeBrief)
+    }
+    if (this.deps.historyStore) {
+      const { memoryKey, hostLabel } = this.resolveHostIdentity(
+        rt.sessionId,
+        rt.sessionKind,
+        rt.cwd
+      )
+      const crossHost = this.deps.historyStore.buildCrossHostContextBrief({
+        excludeHistoryId: rt.historyId,
+        currentHostKey: memoryKey,
+        currentHostLabel: hostLabel,
+        hasMcpHistoryTools: !opts.isRemoteNative && Boolean(this.deps.historyTools),
+        toolPrefix: localBrowserToolPrefix(rt.kind)
+      })
+      if (crossHost) parts.push(crossHost)
+    }
+    return parts.join('\n\n')
+  }
+
+  /**
+   * For CLIs or remote-native transports that do not accept `--append-system-prompt`
+   * or a local `AGENTS.md`, prepend DevTerm's continuity + cross-host memory once
+   * on the first turn without modifying the user message shown in the UI.
+   */
+  private prependContextOnce(rt: ChatRuntime, prompt: string, extraContext: string): string {
+    if (!extraContext || rt.contextInjected) return prompt
+    rt.contextInjected = true
+    return `<devterm_session_context>\n${extraContext}\n</devterm_session_context>\n\n${prompt}`
+  }
+
   private getOrCreate(opts: {
     sessionId: string
     kind: AgentKind
@@ -799,10 +913,19 @@ export class AgentChatManager {
       if (existing.kind !== opts.kind || existing.executionMode !== opts.executionMode) {
         const kindChanged = existing.kind !== opts.kind
         this.teardownProcesses(existing)
+        if (existing.messages.length > 0) {
+          existing.pendingResumeBrief = buildMessagesContinuityBrief(
+            existing.messages,
+            existing.title
+          )
+        }
         existing.kind = opts.kind
         existing.executionMode = opts.executionMode
         existing.protocol = undefined
         existing.nativeSessionId = undefined
+        existing.piSessionPath = undefined
+        existing.resumedFromNative = false
+        existing.contextInjected = false
         existing.acpFallback = false
         existing.ready = false
         existing.error = undefined
@@ -813,6 +936,9 @@ export class AgentChatManager {
           existing.commands = mergeCommands(undefined, getDefaultCommands(opts.kind))
           existing.model = this.selectedModels.get(opts.sessionId)
           existing.effort = this.selectedEfforts.get(opts.sessionId)
+          if (existing.historyId) {
+            this.deps.historyStore?.updateSessionMeta(existing.historyId, { kind: opts.kind })
+          }
         }
       }
       if (opts.cwd) existing.cwd = opts.cwd
@@ -829,6 +955,7 @@ export class AgentChatManager {
       ready: false,
       titleTries: 0,
       messages: [],
+      recordedToolCalls: new Set<string>(),
       model: this.selectedModels.get(opts.sessionId),
       effort: this.selectedEfforts.get(opts.sessionId),
       availableEfforts: getDefaultEfforts(opts.kind),
@@ -837,6 +964,122 @@ export class AgentChatManager {
     }
     this.runtimes.set(opts.sessionId, rt)
     return rt
+  }
+
+  /**
+   * Load a saved session from `AgentHistoryStore` into this pane's chat runtime
+   * so the operator sees the prior transcript and can continue chatting seamlessly.
+   */
+  async resume(opts: AgentChatResumeOpts): Promise<AgentChatState> {
+    const store = this.deps.historyStore
+    if (!store) throw new Error('Agent history store is not configured.')
+
+    let detail = store.get(opts.historyId)
+    if (!detail) throw new Error('Saved agent session not found.')
+
+    // If this session was discovered on a remote host and not hydrated yet, fetch it now.
+    if (
+      opts.sessionKind === 'remote' &&
+      detail.session.origin === 'remote-host' &&
+      detail.session.remoteTranscriptPath &&
+      detail.entries.length === 0
+    ) {
+      try {
+        const raw = await fetchRemoteTranscriptContent(
+          this.deps.ssh,
+          opts.sessionId,
+          detail.session.remoteTranscriptPath
+        )
+        const hydrated = store.hydrateRemoteTranscript(opts.historyId, raw)
+        if (hydrated) detail = hydrated
+      } catch (err) {
+        console.warn('[agent-chat] failed to hydrate remote transcript on resume:', err)
+      }
+    }
+
+    const session = detail.session
+    const targetKind = opts.kind ?? session.kind
+    const isLocal = opts.sessionKind === 'local'
+    const effectiveMode: AgentExecutionMode = isLocal
+      ? 'local-bridge'
+      : targetKind === 'devterm'
+        ? 'local-bridge'
+        : runsOnlyOnHost(targetKind)
+          ? 'remote-native'
+          : (opts.executionMode ?? opts.preferences?.remoteExecutionMode ?? 'remote-native')
+    const cwd = opts.cwd?.trim() || session.cwd || this.cwds.get(opts.sessionId)
+    if (cwd) this.cwds.set(opts.sessionId, cwd)
+
+    const prev = this.runtimes.get(opts.sessionId)
+    if (prev) {
+      if (prev.historyId && prev.historyId !== opts.historyId) {
+        store.markInactive(prev.historyId)
+      }
+      this.teardownProcesses(prev)
+    }
+
+    const messages = store.loadChatMessages(opts.historyId)
+    const sameKind = targetKind === session.kind
+    const sameSurface = opts.sessionKind === session.sessionKind
+    const canNativeResume = sameKind && sameSurface
+
+    let nativeSessionId: string | undefined
+    let piSessionId: string | undefined
+    let piSessionPath: string | undefined
+    let resumedFromNative = false
+
+    if (canNativeResume) {
+      if (targetKind === 'devterm' || targetKind === 'pi') {
+        piSessionId = session.nativeSessionId || session.id
+        if (effectiveMode === 'remote-native' && session.remoteTranscriptPath) {
+          piSessionPath = session.remoteTranscriptPath
+        } else if (session.nativeTranscriptPath && existsSync(session.nativeTranscriptPath)) {
+          piSessionPath = session.nativeTranscriptPath
+        }
+      } else if (session.nativeSessionId) {
+        nativeSessionId = session.nativeSessionId
+        resumedFromNative = true
+      }
+    }
+
+    const continuityBrief =
+      detail.continuityBrief || buildMessagesContinuityBrief(messages, session.title)
+
+    const rt: ChatRuntime = {
+      sessionId: opts.sessionId,
+      sessionKind: opts.sessionKind,
+      kind: targetKind,
+      executionMode: effectiveMode,
+      cwd,
+      running: false,
+      ready: false,
+      title: session.title,
+      titleSettled: true,
+      titleTries: MAX_TITLE_TRIES,
+      messages,
+      nativeSessionId,
+      historyId: session.id,
+      piSessionId,
+      piSessionPath,
+      pendingResumeBrief: continuityBrief || undefined,
+      resumedFromNative,
+      contextInjected: false,
+      recordedToolCalls: new Set<string>(),
+      model: session.model ?? this.selectedModels.get(opts.sessionId),
+      effort: this.selectedEfforts.get(opts.sessionId),
+      availableEfforts: getDefaultEfforts(targetKind),
+      commands: mergeCommands(undefined, getDefaultCommands(targetKind)),
+      nativeCommandNames: new Set<string>()
+    }
+    this.runtimes.set(opts.sessionId, rt)
+    store.updateSessionMeta(session.id, {
+      active: true,
+      lastLiveSessionId: opts.sessionId,
+      kind: targetKind,
+      ...(cwd ? { cwd } : {})
+    })
+    this.emitState(rt)
+    return this.snapshot(rt)
   }
 
   private teardownProcesses(rt: ChatRuntime): void {
@@ -905,12 +1148,23 @@ export class AgentChatManager {
       parts: [{ type: 'text', text: rawPrompt }],
       status: 'done'
     }
+    const promptForHistory = [rawPrompt, ...attachmentLabels(userMsg)].filter(Boolean).join('\n')
+    const isLocalOnlySlash = slashCmd === 'status' || slashCmd === 'session' || slashCmd === 'name'
+    if (!isLocalOnlySlash) {
+      this.ensureHistoryRecord(rt, opts, promptForHistory)
+    }
     rt.messages.push(userMsg)
     this.deps.emitEvent(rt.sessionId, { type: 'message', message: userMsg })
-    this.deps.recordPrompt?.(
-      rt.sessionId,
-      [rawPrompt, ...attachmentLabels(userMsg)].filter(Boolean).join('\n')
-    )
+    if (rt.historyId && !isLocalOnlySlash) {
+      this.deps.historyStore?.appendEntry(rt.historyId, {
+        role: 'user',
+        kind: 'user_prompt',
+        text: promptForHistory
+      })
+      this.deps.historyStore?.saveChatMessages(rt.historyId, rt.messages)
+    } else {
+      this.deps.recordPrompt?.(rt.sessionId, promptForHistory)
+    }
 
     const effectiveModel =
       opts.model?.trim() ||
@@ -1084,7 +1338,7 @@ export class AgentChatManager {
           }
         }
         if (typeof stats.cost === 'number') {
-          rows.push(`- **Estimated cost:** \$${stats.cost.toFixed(4)}`)
+          rows.push(`- **Estimated cost:** $${stats.cost.toFixed(4)}`)
         }
       }
     }
@@ -1096,7 +1350,11 @@ export class AgentChatManager {
     rt.cancelTitle = undefined
     rt.title = title
     rt.titleSettled = true
-    this.deps.recordTitle?.(rt.sessionId, title)
+    if (rt.historyId) {
+      this.deps.historyStore?.setGeneratedTitle(rt.historyId, title)
+    } else {
+      this.deps.recordTitle?.(rt.sessionId, title)
+    }
     this.emitState(rt)
   }
 
@@ -1198,6 +1456,21 @@ export class AgentChatManager {
     } else {
       msg.parts.push({ type: 'tool', ...tool })
     }
+    if (
+      rt.historyId &&
+      (tool.status === 'completed' || tool.status === 'error') &&
+      !rt.recordedToolCalls.has(tool.callId)
+    ) {
+      rt.recordedToolCalls.add(tool.callId)
+      const part = existing ?? tool
+      this.deps.historyStore?.appendEntry(rt.historyId, {
+        kind: 'tool_call',
+        role: 'tool',
+        tool: part.name,
+        ok: tool.status !== 'error',
+        text: part.summary || part.args || part.name
+      })
+    }
     this.deps.emitEvent(rt.sessionId, {
       type: 'tool_upsert',
       messageId: msg.id,
@@ -1217,6 +1490,20 @@ export class AgentChatManager {
       if (part.type === 'tool' && part.status === 'running') {
         part.status = status === 'done' ? 'completed' : 'error'
       }
+      if (
+        rt.historyId &&
+        part.type === 'tool' &&
+        !rt.recordedToolCalls.has(part.callId)
+      ) {
+        rt.recordedToolCalls.add(part.callId)
+        this.deps.historyStore?.appendEntry(rt.historyId, {
+          kind: 'tool_call',
+          role: 'tool',
+          tool: part.name,
+          ok: part.status !== 'error',
+          text: part.summary || part.args || part.name
+        })
+      }
     }
     if (error) {
       msg.parts.push({ type: 'error', message: error, recoverable: true })
@@ -1234,7 +1521,23 @@ export class AgentChatManager {
       .map((p) => p.text)
       .join('\n')
       .trim()
-    if (finalText) this.deps.recordAssistant?.(rt.sessionId, finalText)
+    if (rt.historyId) {
+      if (finalText) {
+        this.deps.historyStore?.appendEntry(rt.historyId, {
+          role: 'assistant',
+          kind: 'assistant_message',
+          text: finalText.slice(0, 8000)
+        })
+      }
+      this.deps.historyStore?.saveChatMessages(rt.historyId, rt.messages)
+      this.deps.historyStore?.updateSessionMeta(rt.historyId, {
+        ...(rt.model ? { model: rt.model } : {}),
+        ...(rt.cwd ? { cwd: rt.cwd } : {}),
+        ...(rt.nativeSessionId ? { nativeSessionId: rt.nativeSessionId } : {})
+      })
+    } else if (finalText) {
+      this.deps.recordAssistant?.(rt.sessionId, finalText)
+    }
 
     this.deps.emitEvent(rt.sessionId, {
       type: 'message_done',
@@ -1267,6 +1570,7 @@ export class AgentChatManager {
       getCwd: () => this.cwds.get(rt.sessionId) ?? rt.cwd,
       confirm: (tool, detail) => this.deps.confirmTool(rt.sessionId, tool, detail),
       browser: { service: browserControl(), enabled: opts.browserTools !== false },
+      history: this.deps.historyTools,
       hostTools: !isLocal
     })
     const info = await bridge.start()
@@ -1432,11 +1736,14 @@ export class AgentChatManager {
       }
     }
 
+    let remotePiPrompt = prompt
     if (!rt.piRpc || !rt.piRpc.alive) {
       const client = new PiRpcClient(activeCallbacks)
       ownClient = client
       if (isRemoteNative) {
         const args = ['--mode', 'rpc']
+        const remoteResumeTarget = rt.piSessionPath || rt.piSessionId
+        if (remoteResumeTarget) args.push('--session', remoteResumeTarget)
         const model = rt.model || opts.model?.trim() || opts.preferences?.model?.trim()
         const effort = rt.effort || opts.reasoningEffort?.trim() || opts.effort
         if (model) args.push('--model', model)
@@ -1453,6 +1760,12 @@ export class AgentChatManager {
           mode: 'text',
           spawn: (cb) => spawnRemoteChatProcess(this.deps.ssh, rt.sessionId, titleCommand, cb)
         }
+        const extraContext = this.buildSessionExtraContext(rt, {
+          isLocal: false,
+          isRemoteNative: true,
+          includeResumeBrief: !rt.piSessionPath
+        })
+        remotePiPrompt = this.prependContextOnce(rt, prompt, extraContext)
       } else {
         const info = await this.ensureMcpBridge(rt, opts, context)
         const spawnCwd = isLocal ? resolveLocalSpawnCwd(rt.cwd) : undefined
@@ -1469,31 +1782,47 @@ export class AgentChatManager {
         const sessionDir = join(this.deps.dataRoot, 'agent-sessions')
         mkdirSync(sessionDir, { recursive: true })
         const rawEffort = rt.effort || opts.reasoningEffort?.trim() || opts.effort
+        const hasNativePiFile = Boolean(rt.piSessionPath && existsSync(rt.piSessionPath))
+        const extraContext = this.buildSessionExtraContext(rt, {
+          isLocal,
+          isRemoteNative: false,
+          includeResumeBrief: !hasNativePiFile
+        })
+        const localMd = isLocal
+          ? [
+              buildLocalNativeMd(context, {
+                cwd: spawnCwd,
+                browserTools: opts.browserTools !== false,
+                agentHandoff: false,
+                toolPrefix: localBrowserToolPrefix(rt.kind)
+              }),
+              extraContext
+            ]
+              .filter(Boolean)
+              .join('\n\n')
+          : undefined
         const extras: AgentLaunchExtras = {
           model: rt.model || opts.model,
           preferences: opts.preferences,
           effort: toAgentEffort(rawEffort),
-          resumeSessions: opts.preferences?.resumeSessions !== false,
+          resumeSessions: true,
           dataRoot: this.deps.dataRoot,
           workspaceDir,
           ...(isLocal
             ? {
                 nativeLocal: true,
                 spawnCwd,
-                appendSystemPrompt: buildLocalNativeMd(context, {
-                  cwd: spawnCwd,
-                  browserTools: opts.browserTools !== false,
-                  agentHandoff: false,
-                  toolPrefix: localBrowserToolPrefix(rt.kind)
-                })
+                appendSystemPrompt: localMd
               }
             : {})
         }
-        const briefing = buildAgentsMd(context, false, rt.cwd)
+        const baseBriefing = buildAgentsMd(context, false, rt.cwd)
+        const briefing = !isLocal && extraContext ? `${baseBriefing}\n\n${extraContext}` : baseBriefing
         const piOpts = {
           preferences: opts.preferences,
           sessionDir,
-          sessionId: memoryKey,
+          sessionId: rt.piSessionId || memoryKey,
+          sessionFile: hasNativePiFile ? rt.piSessionPath : undefined,
           ...extras,
           approveProject: isLocal
         }
@@ -1526,6 +1855,7 @@ export class AgentChatManager {
       }
       rt.piRpc = client
       rt.ready = true
+      rt.pendingResumeBrief = undefined
       this.emitState(rt)
       // Sync live models, thinking levels, and commands without delaying the first turn.
       const desiredEffort = rt.effort || opts.reasoningEffort?.trim() || opts.effort
@@ -1539,7 +1869,7 @@ export class AgentChatManager {
 
     this.startTitle(rt)
     try {
-      await rt.piRpc.prompt(promptWithImages(prompt, images.length), images)
+      await rt.piRpc.prompt(promptWithImages(remotePiPrompt, images.length), images)
       await turnDone
     } catch (err) {
       rejectTurn(err instanceof Error ? err : new Error(String(err)))
@@ -1552,7 +1882,8 @@ export class AgentChatManager {
     opts: AgentChatSendOpts,
     context: HostContext,
     effectiveModel: string | undefined,
-    effectiveEffort: string | undefined
+    effectiveEffort: string | undefined,
+    extraContext = ''
   ): AgentLaunchExtras {
     const isLocal = opts.sessionKind === 'local'
     const spawnCwd = isLocal ? resolveLocalSpawnCwd(rt.cwd) : undefined
@@ -1566,6 +1897,19 @@ export class AgentChatManager {
           hostLabel: context.hostname || 'remote',
           connectionId: profile?.id
         })
+    const localAppend = isLocal
+      ? [
+          buildLocalNativeMd(context, {
+            cwd: spawnCwd,
+            browserTools: opts.browserTools !== false,
+            agentHandoff: false,
+            toolPrefix: localBrowserToolPrefix(rt.kind)
+          }),
+          extraContext
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+      : undefined
     return {
       model: effectiveModel,
       preferences: opts.preferences,
@@ -1577,12 +1921,7 @@ export class AgentChatManager {
         ? {
             nativeLocal: true,
             spawnCwd,
-            appendSystemPrompt: buildLocalNativeMd(context, {
-              cwd: spawnCwd,
-              browserTools: opts.browserTools !== false,
-              agentHandoff: false,
-              toolPrefix: localBrowserToolPrefix(rt.kind)
-            })
+            appendSystemPrompt: localAppend
           }
         : {})
     }
@@ -1641,6 +1980,7 @@ export class AgentChatManager {
       onTitle: (title: string) => this.acceptAgentTitle(rt, title)
     })
 
+    let acpLoadedSession = false
     if (!rt.acp || !rt.acp.alive) {
       const client: AcpClient = new AcpClient({
         ...makeCallbacks(),
@@ -1656,9 +1996,16 @@ export class AgentChatManager {
       const desiredModel =
         rt.model || opts.model || (isCustom ? undefined : opts.preferences?.model) || undefined
       const desiredEffort = rt.effort || opts.reasoningEffort || opts.effort || undefined
+      const resumeSessionId = rt.resumedFromNative ? rt.nativeSessionId : undefined
       const connect = async (...args: Parameters<AcpClient['start']>) => {
         try {
           rt.nativeSessionId = await client.start(...args)
+          acpLoadedSession = client.sessionWasLoaded
+          if (rt.historyId && rt.nativeSessionId) {
+            this.deps.historyStore?.updateSessionMeta(rt.historyId, {
+              nativeSessionId: rt.nativeSessionId
+            })
+          }
         } catch (err) {
           // A program that isn't an ACP server would otherwise stay behind.
           client.close()
@@ -1691,17 +2038,33 @@ export class AgentChatManager {
         await connect(spawnWith(), {
           cwd,
           model: desiredModel,
-          effort: desiredEffort
+          effort: desiredEffort,
+          resumeSessionId
         })
       } else {
         const info = await this.ensureMcpBridge(rt, opts, context)
-        const extras = this.buildLocalLaunchExtras(rt, opts, context, desiredModel, desiredEffort)
+        const extraContext = this.buildSessionExtraContext(rt, {
+          isLocal,
+          isRemoteNative: false,
+          includeResumeBrief: true
+        })
+        const extras = this.buildLocalLaunchExtras(
+          rt,
+          opts,
+          context,
+          desiredModel,
+          desiredEffort,
+          extraContext
+        )
         // Prepare isolated per-CLI config/home/AGENTS.md so ACP inherits MCP & briefing rules too.
         // A custom agent has no config DevTerm knows. It gets the tools over stdio, the
         // one MCP transport that ACP requires of every agent.
+        const customMd = [buildCustomAgentMd(context, false, rt.cwd), !isLocal ? extraContext : '']
+          .filter(Boolean)
+          .join('\n\n')
         const custom = isCustom
           ? await this.replaceLaunchFiles(rt, () =>
-              prepareCustomLaunch(undefined, buildCustomAgentMd(context, false, rt.cwd), info, {
+              prepareCustomLaunch(undefined, customMd, info, {
                 ...extras,
                 dataRoot: this.deps.dataRoot
               })
@@ -1710,7 +2073,7 @@ export class AgentChatManager {
         const prep =
           custom ??
           (await this.replaceLaunchFiles(rt, () =>
-            this.prepareLocalConfigSpec(rt.kind, context, info, extras)
+            this.prepareLocalConfigSpec(rt.kind, context, info, extras, !isLocal ? extraContext : '')
           ))
         const { bin, prefix, env } = await resolveLocalStart(
           rt.kind,
@@ -1746,7 +2109,8 @@ export class AgentChatManager {
           cwd: prep.cwd,
           mcpServers,
           model: desiredModel,
-          effort: desiredEffort
+          effort: desiredEffort,
+          resumeSessionId
         })
       }
 
@@ -1762,9 +2126,24 @@ export class AgentChatManager {
 
     const acp = rt.acp
     const inline = acp.supportsImages
+    let promptForAcp = prompt
+    // If ACP did not restore native conversation history via `session/load`,
+    // deliver continuity + cross-host context once on the first turn so
+    // remote-native and local ACP agents alike remember the prior chat and fleet.
+    if (!acpLoadedSession && !rt.contextInjected) {
+      const extraContext = this.buildSessionExtraContext(rt, {
+        isLocal,
+        isRemoteNative,
+        includeResumeBrief: Boolean(rt.pendingResumeBrief)
+      })
+      if (isRemoteNative || rt.pendingResumeBrief) {
+        promptForAcp = this.prependContextOnce(rt, prompt, extraContext)
+      }
+    }
+    rt.pendingResumeBrief = undefined
     const text = inline
-      ? promptWithImages(prompt, images.length)
-      : promptWithImagePaths(prompt, await this.imagePaths(rt, images))
+      ? promptWithImages(promptForAcp, images.length)
+      : promptWithImagePaths(promptForAcp, await this.imagePaths(rt, images))
     // Stop can land while images are being copied.
     if (msg.status !== 'streaming') return
     this.startTitle(rt)
@@ -1778,23 +2157,47 @@ export class AgentChatManager {
     prompt: string,
     images: readonly LoadedChatImage[],
     opts: AgentChatSendOpts,
-    context: HostContext
+    context: HostContext,
+    isRetryAfterResumeFail = false
   ): Promise<void> {
     const isLocal = opts.sessionKind === 'local'
     const isRemoteNative = !isLocal && rt.executionMode === 'remote-native'
     const effectiveModel = rt.model || opts.model || opts.preferences?.model || undefined
     const effectiveEffort = rt.effort || opts.reasoningEffort || opts.effort || undefined
 
+    const usingNativeResume = Boolean(rt.nativeSessionId && rt.resumedFromNative)
+    const extraContext = this.buildSessionExtraContext(rt, {
+      isLocal,
+      isRemoteNative,
+      includeResumeBrief: !rt.nativeSessionId && Boolean(rt.pendingResumeBrief)
+    })
+
+    // Claude accepts `--append-system-prompt` cleanly; remote `local-bridge` writes
+    // AGENTS.md/CLAUDE.md. Other local or remote-native CLIs receive the context
+    // once via `<devterm_session_context>` on the first turn of the session.
+    const needsInlineContext =
+      Boolean(extraContext) &&
+      !rt.contextInjected &&
+      ((isRemoteNative && rt.kind !== 'claude') ||
+        (isLocal && rt.kind !== 'claude' && !rt.nativeSessionId))
+    const promptWithContext = needsInlineContext
+      ? this.prependContextOnce(rt, prompt, extraContext)
+      : prompt
+
     // Claude reads images from stdin; the other CLIs open them from disk.
     const imagePaths = rt.kind === 'claude' ? [] : await this.imagePaths(rt, images)
     const cliPrompt = IMAGE_FLAG_KINDS.has(rt.kind)
-      ? promptWithImages(prompt, images.length)
-      : promptWithImagePaths(prompt, imagePaths)
+      ? promptWithImages(promptWithContext, images.length)
+      : promptWithImagePaths(promptWithContext, imagePaths)
 
     let streamError: string | undefined
     const parser = new StreamJsonTurnParser(rt.kind, {
       onSessionId: (sid) => {
         rt.nativeSessionId = sid
+        rt.resumedFromNative = false
+        if (rt.historyId) {
+          this.deps.historyStore?.updateSessionMeta(rt.historyId, { nativeSessionId: sid })
+        }
       },
       onTextDelta: (d) => this.appendText(rt, msg, d),
       onThinkingDelta: (d) => this.appendThinking(rt, msg, d),
@@ -1814,6 +2217,10 @@ export class AgentChatManager {
       const start = async () => {
         if (stopped()) return resolve(0)
         if (isRemoteNative) {
+          const remoteAppend =
+            rt.kind === 'claude' && extraContext && context.os !== 'windows'
+              ? extraContext
+              : undefined
           const specFor = (accessArgs: readonly string[]) =>
             buildStreamJsonSpec({
               kind: rt.kind,
@@ -1824,6 +2231,7 @@ export class AgentChatManager {
               model: effectiveModel,
               effort: effectiveEffort,
               isLocalNative: true,
+              appendSystemPrompt: remoteAppend,
               accessArgs,
               workspaceCwd: rt.cwd
             })
@@ -1873,12 +2281,13 @@ export class AgentChatManager {
           opts,
           context,
           effectiveModel,
-          effectiveEffort
+          effectiveEffort,
+          extraContext
         )
 
         // Prepare per-CLI isolated config/env (reuses existing launcher config setup)
         const prep = await this.replaceLaunchFiles(rt, () =>
-          this.prepareLocalConfigSpec(rt.kind, context, info, extras)
+          this.prepareLocalConfigSpec(rt.kind, context, info, extras, !isLocal ? extraContext : '')
         )
 
         if (stopped()) return resolve(0)
@@ -1940,6 +2349,22 @@ export class AgentChatManager {
 
     rt.ready = true
     if (msg.status !== 'streaming') return
+
+    // If a CLI rejected a resumed native session id (e.g. transcript pruned or
+    // moved), seamlessly retry once with the DevTerm continuity brief instead.
+    if (
+      usingNativeResume &&
+      !isRetryAfterResumeFail &&
+      msg.parts.length === 0 &&
+      (exitCode !== 0 || Boolean(streamError))
+    ) {
+      rt.nativeSessionId = undefined
+      rt.resumedFromNative = false
+      rt.contextInjected = false
+      await this.runStreamJsonTurn(rt, msg, prompt, images, opts, context, true)
+      return
+    }
+
     if (streamError) {
       this.finishMessage(rt, msg, 'error', streamError)
       return
@@ -1953,6 +2378,7 @@ export class AgentChatManager {
       )
       return
     }
+    rt.pendingResumeBrief = undefined
     this.finishMessage(rt, msg, 'done')
   }
 
@@ -1985,28 +2411,39 @@ export class AgentChatManager {
     kind: AgentKind,
     context: HostContext,
     bridge: BridgeInfo,
-    extras: AgentLaunchExtras
+    extras: AgentLaunchExtras,
+    remoteExtraContext = ''
   ) {
     const cwd = extras.spawnCwd || extras.workspaceDir
+    const withExtra = (base: string) =>
+      remoteExtraContext ? `${base}\n\n${remoteExtraContext}` : base
     switch (kind) {
       case 'claude':
-        return prepareClaudeLaunch(buildClaudeMd(context, false, cwd), bridge, extras)
+        return prepareClaudeLaunch(withExtra(buildClaudeMd(context, false, cwd)), bridge, extras)
       case 'codex':
-        return prepareCodexLaunch(buildCodexMd(context, false, cwd), bridge, extras)
+        return prepareCodexLaunch(withExtra(buildCodexMd(context, false, cwd)), bridge, extras)
       case 'opencode':
-        return prepareOpencodeLaunch(buildOpencodeMd(context, false, cwd), bridge, extras)
+        return prepareOpencodeLaunch(
+          withExtra(buildOpencodeMd(context, false, cwd)),
+          bridge,
+          extras
+        )
       case 'cursor':
-        return prepareCursorLaunch(buildCursorMd(context, false, cwd), bridge, extras)
+        return prepareCursorLaunch(withExtra(buildCursorMd(context, false, cwd)), bridge, extras)
       case 'antigravity':
-        return prepareAntigravityLaunch(buildAntigravityMd(context, false, cwd), bridge, extras)
+        return prepareAntigravityLaunch(
+          withExtra(buildAntigravityMd(context, false, cwd)),
+          bridge,
+          extras
+        )
       case 'grok':
-        return prepareGrokLaunch(buildGrokMd(context, false, cwd), bridge, extras)
+        return prepareGrokLaunch(withExtra(buildGrokMd(context, false, cwd)), bridge, extras)
       case 'kimi':
-        return prepareKimiLaunch(buildKimiMd(context, false, cwd), bridge, extras)
+        return prepareKimiLaunch(withExtra(buildKimiMd(context, false, cwd)), bridge, extras)
       case 'muse':
-        return prepareMuseLaunch(buildMuseMd(context, false, cwd), bridge, extras)
+        return prepareMuseLaunch(withExtra(buildMuseMd(context, false, cwd)), bridge, extras)
       default:
-        return prepareAgentLaunch(buildAgentsMd(context, false, cwd), bridge, extras)
+        return prepareAgentLaunch(withExtra(buildAgentsMd(context, false, cwd)), bridge, extras)
     }
   }
 
@@ -2049,6 +2486,9 @@ export class AgentChatManager {
   clear(sessionId: string): void {
     const rt = this.runtimes.get(sessionId)
     if (!rt) return
+    if (rt.historyId) {
+      this.deps.historyStore?.markInactive(rt.historyId)
+    }
     this.teardownProcesses(rt)
     rt.title = undefined
     rt.titleSettled = false
@@ -2059,6 +2499,13 @@ export class AgentChatManager {
     rt.ready = false
     rt.error = undefined
     rt.nativeSessionId = undefined
+    rt.historyId = undefined
+    rt.piSessionId = undefined
+    rt.piSessionPath = undefined
+    rt.pendingResumeBrief = undefined
+    rt.resumedFromNative = false
+    rt.contextInjected = false
+    rt.recordedToolCalls.clear()
     rt.acpFallback = false
     this.deps.emitEvent(sessionId, { type: 'cleared' })
     this.emitState(rt)
@@ -2067,6 +2514,9 @@ export class AgentChatManager {
   close(sessionId: string): void {
     const rt = this.runtimes.get(sessionId)
     if (!rt) return
+    if (rt.historyId) {
+      this.deps.historyStore?.markInactive(rt.historyId)
+    }
     this.teardownProcesses(rt)
     this.runtimes.delete(sessionId)
     this.cwds.delete(sessionId)

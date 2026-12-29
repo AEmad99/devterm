@@ -375,6 +375,7 @@ function AgentTerminalPane({
           })
           setAgentExited(sessionId, false)
           useSessions.getState().setAgentStartError(sessionId, undefined)
+          useSessions.getState().setAgentHistoryId(sessionId, opened.historyId)
         }
         setMcpUrl(url)
         setHistoryId(opened.historyId)

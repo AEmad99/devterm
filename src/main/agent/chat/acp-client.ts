@@ -316,6 +316,8 @@ export class AcpClient {
   private modelConfigId?: string
   private effortConfigId?: string
   private acceptsImages = false
+  private canLoadSession = false
+  private loadedExistingSession = false
 
   constructor(private cb: AcpCallbacks) {
     this.splitter = createLineSplitter((line) => this.handleLine(line))
@@ -328,6 +330,11 @@ export class AcpClient {
   /** Whether the agent takes image blocks in a prompt. */
   get supportsImages(): boolean {
     return this.acceptsImages
+  }
+
+  /** True when the current ACP session was restored via `session/load`. */
+  get sessionWasLoaded(): boolean {
+    return this.loadedExistingSession
   }
 
   get acpSessionId(): string | null {
@@ -353,8 +360,11 @@ export class AcpClient {
       >
       model?: string
       effort?: string
+      /** Optional prior ACP session id to resume via `session/load` when advertised. */
+      resumeSessionId?: string
     }
   ): Promise<string> {
+    this.loadedExistingSession = false
     this.proc = await spawnFn({
       onStdout: (chunk) => this.splitter.push(chunk),
       onStderr: (chunk) => {
@@ -378,15 +388,16 @@ export class AcpClient {
         'initialize',
         {
           protocolVersion: 1,
-          clientInfo: { name: 'DevTerm', version: '1.15.0' },
+          clientInfo: { name: 'DevTerm', version: '1.16.0' },
           clientCapabilities: {}
         },
         12_000
       )
     )
 
-    this.acceptsImages =
-      asObj(asObj(initRes?.agentCapabilities)?.promptCapabilities)?.image === true
+    const caps = asObj(initRes?.agentCapabilities)
+    this.acceptsImages = asObj(caps?.promptCapabilities)?.image === true
+    this.canLoadSession = caps?.loadSession === true
 
     const authMethodIds: string[] = Array.isArray(initRes?.authMethods)
       ? initRes.authMethods.map((m) => asStr(asObj(m)?.id)?.trim() || '').filter(Boolean)
@@ -411,8 +422,27 @@ export class AcpClient {
       await tryAuthenticate()
     }
 
-    const openSession = async (): Promise<Record<string, unknown> | undefined> =>
-      asObj(
+    const openSession = async (): Promise<Record<string, unknown> | undefined> => {
+      if (this.canLoadSession && opts.resumeSessionId?.trim()) {
+        try {
+          const loaded = asObj(
+            await this.request(
+              'session/load',
+              {
+                sessionId: opts.resumeSessionId.trim(),
+                cwd: opts.cwd,
+                mcpServers: opts.mcpServers ?? []
+              },
+              15_000
+            )
+          )
+          this.loadedExistingSession = true
+          return { ...(loaded ?? {}), sessionId: asStr(loaded?.sessionId) || opts.resumeSessionId.trim() }
+        } catch {
+          this.loadedExistingSession = false
+        }
+      }
+      return asObj(
         await this.request(
           'session/new',
           {
@@ -422,6 +452,7 @@ export class AcpClient {
           15_000
         )
       )
+    }
 
     let sessionRes: Record<string, unknown> | undefined
     try {

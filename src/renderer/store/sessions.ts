@@ -74,6 +74,8 @@ export interface Session {
   agentPolicyMode?: PolicyMode
   /** PTY id of the live agent process, if known (for prompt inject without open). */
   agentPtyId?: string
+  /** Saved agent history id currently active in this pane (for session restore). */
+  agentHistoryId?: string
   /**
    * Initial working directory to open the shell in (best-effort), set when a
    * session is launched from a saved workspace. Consumed once by TerminalView on
@@ -278,6 +280,8 @@ interface SessionState {
   setAgentStartError: (id: string, message: string | undefined) => void
   /** Ask the mounted AgentPane for this session to relaunch the agent. */
   bumpAgentRestart: (id: string) => void
+  /** Track the saved agent history id active in this pane. */
+  setAgentHistoryId: (id: string, historyId: string | undefined) => void
   /** Set / clear whether a process is currently running in this session. */
   setProcessRunning: (id: string, running: boolean) => void
   /** Record the shell's last exit code. */
@@ -710,7 +714,8 @@ export const useSessions = create<SessionState>((set, get) => ({
                   agentTask: undefined,
                   agentBridgeState: undefined,
                   agentExited: undefined,
-                  agentStartedAt: undefined
+                  agentStartedAt: undefined,
+                  agentHistoryId: undefined
                 }
               : x
           )
@@ -845,6 +850,14 @@ export const useSessions = create<SessionState>((set, get) => ({
         x.id === id ? { ...x, agentRestartNonce: (x.agentRestartNonce ?? 0) + 1 } : x
       )
     })),
+  setAgentHistoryId: (id, historyId) =>
+    set((s) => {
+      const cur = s.sessions.find((x) => x.id === id)
+      if (!cur || cur.agentHistoryId === historyId) return s
+      return {
+        sessions: s.sessions.map((x) => (x.id === id ? { ...x, agentHistoryId: historyId } : x))
+      }
+    }),
 
   setExitCode: (id, code) =>
     set((s) => {

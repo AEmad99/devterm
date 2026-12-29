@@ -342,6 +342,107 @@ describe('AcpClient', () => {
       )
     )
   })
+
+  it('resumes an existing ACP session via session/load when loadSession capability is advertised', async () => {
+    const sentMethods: Array<{ method: string; params: Record<string, unknown> }> = []
+    let stdoutSink!: (chunk: string) => void
+
+    const client = new AcpClient({
+      onTextDelta: () => undefined,
+      onThinkingDelta: () => undefined,
+      onToolUpsert: () => undefined,
+      onPermissionRequest: () => undefined,
+      onExit: () => undefined
+    })
+
+    const sid = await client.start(
+      ({ onStdout }) => {
+        stdoutSink = onStdout
+        return {
+          write: (data) => {
+            const msg = JSON.parse(data.trim()) as {
+              id?: number
+              method: string
+              params?: Record<string, unknown>
+            }
+            sentMethods.push({ method: msg.method, params: msg.params ?? {} })
+            if (msg.method === 'initialize') {
+              stdoutSink(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: { protocolVersion: 1, agentCapabilities: { loadSession: true } }
+                }) + '\n'
+              )
+            } else if (msg.method === 'session/load') {
+              stdoutSink(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\n')
+            }
+          },
+          endInput: () => undefined,
+          close: () => undefined
+        }
+      },
+      { cwd: '/repo', resumeSessionId: 'prev-acp-42' }
+    )
+
+    assert.equal(sid, 'prev-acp-42')
+    assert.equal(client.sessionWasLoaded, true)
+    assert.ok(sentMethods.some((m) => m.method === 'session/load' && m.params.sessionId === 'prev-acp-42'))
+    assert.equal(sentMethods.some((m) => m.method === 'session/new'), false)
+  })
+
+  it('falls back cleanly to session/new when session/load fails', async () => {
+    const sentMethods: string[] = []
+    let stdoutSink!: (chunk: string) => void
+
+    const client = new AcpClient({
+      onTextDelta: () => undefined,
+      onThinkingDelta: () => undefined,
+      onToolUpsert: () => undefined,
+      onPermissionRequest: () => undefined,
+      onExit: () => undefined
+    })
+
+    const sid = await client.start(
+      ({ onStdout }) => {
+        stdoutSink = onStdout
+        return {
+          write: (data) => {
+            const msg = JSON.parse(data.trim()) as { id?: number; method: string }
+            sentMethods.push(msg.method)
+            if (msg.method === 'initialize') {
+              stdoutSink(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: { protocolVersion: 1, agentCapabilities: { loadSession: true } }
+                }) + '\n'
+              )
+            } else if (msg.method === 'session/load') {
+              stdoutSink(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  error: { code: -32004, message: 'Session not found' }
+                }) + '\n'
+              )
+            } else if (msg.method === 'session/new') {
+              stdoutSink(
+                JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'fresh-acp-99' } }) + '\n'
+              )
+            }
+          },
+          endInput: () => undefined,
+          close: () => undefined
+        }
+      },
+      { cwd: '/repo', resumeSessionId: 'missing-acp-1' }
+    )
+
+    assert.equal(sid, 'fresh-acp-99')
+    assert.equal(client.sessionWasLoaded, false)
+    assert.deepEqual(sentMethods, ['initialize', 'session/load', 'session/new'])
+  })
 })
 
 describe('StreamJsonTurnParser', () => {

@@ -13,10 +13,13 @@ import {
 import { homedir } from 'os'
 import { basename, join } from 'path'
 import type {
+  AgentChatMessage,
+  AgentChatPart,
   AgentHistoryDetail,
   AgentHistoryEntry,
   AgentHistoryEntryKind,
   AgentHistoryFilter,
+  AgentHistorySearchHit,
   AgentHistorySession,
   AgentKind
 } from '@shared/types'
@@ -27,10 +30,13 @@ import { readWorkspaceHostMeta } from './workspace-dirs'
 
 const INDEX_FILE = 'agent-history.json'
 const LOG_DIR = 'agent-history-logs'
+const CHAT_DIR = 'agent-history-chats'
 const MAX_SESSIONS = 250
 const MAX_LOG_ENTRIES = 600
+const MAX_CHAT_MESSAGES = 200
 const MAX_ENTRY_TEXT = 2000
-const MAX_BRIEF_CHARS = 2600
+const MAX_BRIEF_CHARS = 4500
+const MAX_CROSS_HOST_BRIEF_CHARS = 2400
 const MAX_NATIVE_BYTES = 4 * 1024 * 1024
 const MAX_FILES_PER_NATIVE_SOURCE = 80
 const NATIVE_SYNC_COOLDOWN_MS = 4000
@@ -518,7 +524,7 @@ export function buildContinuityBrief(
 
   const lines: string[] = [...header, '', '### Recent activity']
   let used = lines.join('\n').length
-  const recent = meaningful.slice(-14)
+  const recent = meaningful.slice(-24)
   const kept: string[] = []
   for (let i = recent.length - 1; i >= 0; i--) {
     const e = recent[i]
@@ -532,7 +538,8 @@ export function buildContinuityBrief(
             : e.kind === 'tool_call'
               ? `Tool ${e.tool || 'call'}${e.ok === false ? ' (failed)' : ''}`
               : 'Output'
-    const snippet = clampText(e.text.replace(/\s+/g, ' '), 240)
+    const limit = e.kind === 'user_prompt' || e.kind === 'assistant_message' ? 400 : 240
+    const snippet = clampText(e.text.replace(/\s+/g, ' '), limit)
     const row = `- **${label}:** ${snippet}`
     if (used + row.length + 1 > MAX_BRIEF_CHARS && kept.length > 0) break
     kept.unshift(row)
@@ -540,6 +547,177 @@ export function buildContinuityBrief(
   }
   lines.push(...kept)
   return lines.join('\n')
+}
+
+/**
+ * Build a concise continuity brief directly from in-memory `AgentChatMessage[]`
+ * (used when switching agent kinds mid-conversation so the new CLI inherits
+ * what was already discussed).
+ */
+export function buildMessagesContinuityBrief(
+  messages: readonly AgentChatMessage[],
+  title?: string
+): string {
+  const rows: string[] = []
+  for (const m of messages.slice(-20)) {
+    if (m.role === 'system') continue
+    const text = m.parts
+      .map((p) => {
+        if (p.type === 'text') return p.text
+        if (p.type === 'tool') {
+          return `[tool ${p.name}${p.summary ? `: ${p.summary}` : ''}${p.status === 'error' ? ' (failed)' : ''}]`
+        }
+        return ''
+      })
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!text) continue
+    const label = m.role === 'user' ? 'User' : 'Assistant'
+    rows.push(`- **${label}:** ${clampText(text, 380)}`)
+  }
+  if (rows.length === 0) return ''
+  const header = [
+    '## Conversation Context (DevTerm)',
+    title ? `Continuing conversation: **${title}**` : 'Continuing the active conversation.',
+    'The messages below happened earlier in this chat before switching agents or resuming. Continue seamlessly without repeating completed work.',
+    ''
+  ]
+  const lines = [...header]
+  let used = lines.join('\n').length
+  const kept: string[] = []
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]
+    if (used + row.length + 1 > MAX_BRIEF_CHARS && kept.length > 0) break
+    kept.unshift(row)
+    used += row.length + 1
+  }
+  return [...lines, ...kept].join('\n')
+}
+
+function sanitizeChatPart(part: AgentChatPart): AgentChatPart {
+  if (part.type === 'text') {
+    return { type: 'text', text: redactSecrets(part.text).slice(0, 24_000) }
+  }
+  if (part.type === 'thinking') {
+    return { type: 'thinking', text: redactSecrets(part.text).slice(0, 8_000), done: true }
+  }
+  if (part.type === 'tool') {
+    return {
+      type: 'tool',
+      callId: part.callId,
+      name: part.name,
+      ...(part.summary ? { summary: redactSecrets(part.summary).slice(0, 400) } : {}),
+      ...(part.args ? { args: redactSecrets(part.args).slice(0, 2_000) } : {}),
+      ...(part.output ? { output: redactSecrets(part.output).slice(0, 4_000) } : {}),
+      status: part.status === 'running' ? 'completed' : part.status
+    }
+  }
+  return {
+    type: 'error',
+    message: redactSecrets(part.message).slice(0, 2_000),
+    recoverable: part.recoverable
+  }
+}
+
+function sanitizeChatMessages(messages: readonly AgentChatMessage[]): AgentChatMessage[] {
+  return messages
+    .filter((m) => m && typeof m.id === 'string' && Array.isArray(m.parts))
+    .slice(-MAX_CHAT_MESSAGES)
+    .map((m) => ({
+      id: m.id,
+      role: m.role,
+      createdAt: m.createdAt,
+      ...(m.completedAt !== undefined ? { completedAt: m.completedAt } : {}),
+      ...(m.kind ? { kind: m.kind } : {}),
+      ...(m.model ? { model: m.model } : {}),
+      ...(m.mentions?.length ? { mentions: m.mentions } : {}),
+      ...(m.images?.length ? { images: m.images } : {}),
+      ...(m.files?.length ? { files: m.files } : {}),
+      parts: m.parts.map(sanitizeChatPart),
+      status: m.status === 'streaming' ? 'done' : m.status
+    }))
+}
+
+/**
+ * Reconstruct structured `AgentChatMessage[]` from generic `AgentHistoryEntry[]`
+ * so CLI-mode transcripts and external native sessions (`~/.claude`, `~/.codex`,
+ * `~/.pi`, remote-host sessions) render cleanly when resumed in `AgentChatPane`.
+ */
+export function historyEntriesToChatMessages(
+  session: AgentHistorySession,
+  entries: readonly AgentHistoryEntry[]
+): AgentChatMessage[] {
+  const messages: AgentChatMessage[] = []
+  let pendingAssistant: AgentChatMessage | null = null
+
+  const flushAssistant = () => {
+    if (pendingAssistant && pendingAssistant.parts.length > 0) {
+      messages.push(pendingAssistant)
+    }
+    pendingAssistant = null
+  }
+
+  const ensureAssistant = (ts: number, id: string): AgentChatMessage => {
+    if (!pendingAssistant) {
+      pendingAssistant = {
+        id: `hist-${id}`,
+        role: 'assistant',
+        createdAt: ts,
+        completedAt: ts,
+        kind: session.kind,
+        model: session.model,
+        parts: [],
+        status: 'done'
+      }
+    }
+    pendingAssistant.completedAt = Math.max(pendingAssistant.completedAt ?? ts, ts)
+    return pendingAssistant
+  }
+
+  for (const e of entries) {
+    if (e.kind === 'user_prompt') {
+      flushAssistant()
+      messages.push({
+        id: `hist-${e.id}`,
+        role: 'user',
+        createdAt: e.ts,
+        kind: session.kind,
+        parts: [{ type: 'text', text: e.text }],
+        status: 'done'
+      })
+    } else if (e.kind === 'assistant_message' || e.kind === 'output_excerpt') {
+      const msg = ensureAssistant(e.ts, e.id)
+      const last = msg.parts[msg.parts.length - 1]
+      if (last && last.type === 'text') {
+        last.text += `\n\n${e.text}`
+      } else {
+        msg.parts.push({ type: 'text', text: e.text })
+      }
+    } else if (e.kind === 'tool_call') {
+      const msg = ensureAssistant(e.ts, e.id)
+      msg.parts.push({
+        type: 'tool',
+        callId: `hist-${e.id}`,
+        name: e.tool || 'tool',
+        summary: e.text.replace(/\s+/g, ' ').slice(0, 160),
+        output: e.text.length > 160 ? e.text : undefined,
+        status: e.ok === false ? 'error' : 'completed'
+      })
+    } else if (e.kind === 'summary') {
+      flushAssistant()
+      messages.push({
+        id: `hist-${e.id}`,
+        role: 'system',
+        createdAt: e.ts,
+        parts: [{ type: 'text', text: `**Session summary:** ${e.text}` }],
+        status: 'done'
+      })
+    }
+  }
+  flushAssistant()
+  return messages.slice(-MAX_CHAT_MESSAGES)
 }
 
 function summarizeSession(entries: AgentHistoryEntry[]): { preview?: string; summary?: string } {
@@ -578,6 +756,7 @@ export class AgentHistoryStore {
   private readonly baseDir: string
   private readonly indexPath: string
   private readonly logDir: string
+  private readonly chatDir: string
   private readonly nativeSessionDir: string
   private readonly scanGlobalCliHomes: boolean
   private readonly extraNativeSources: NativeScanSource[]
@@ -590,6 +769,7 @@ export class AgentHistoryStore {
     this.baseDir = opts.baseDir
     this.indexPath = join(opts.baseDir, INDEX_FILE)
     this.logDir = join(opts.baseDir, LOG_DIR)
+    this.chatDir = join(opts.baseDir, CHAT_DIR)
     this.nativeSessionDir = opts.nativeSessionDir
     this.scanGlobalCliHomes = opts.scanGlobalCliHomes === true
     this.extraNativeSources = opts.extraNativeSources ?? []
@@ -618,6 +798,7 @@ export class AgentHistoryStore {
         const dropped = this.sessions.splice(MAX_SESSIONS)
         for (const s of dropped) {
           this.removeLogFile(s.id)
+          this.removeChatFile(s.id)
         }
       }
       const payload: IndexPayload = { version: 1, sessions: this.sessions }
@@ -646,6 +827,10 @@ export class AgentHistoryStore {
     return join(this.logDir, `${safeFileId(id)}.jsonl`)
   }
 
+  private chatPath(id: string): string {
+    return join(this.chatDir, `${safeFileId(id)}.json`)
+  }
+
   private removeLogFile(id: string): void {
     try {
       const path = this.logPath(id)
@@ -653,6 +838,67 @@ export class AgentHistoryStore {
     } catch {
       /* ignore */
     }
+  }
+
+  private removeChatFile(id: string): void {
+    try {
+      const path = this.chatPath(id)
+      if (existsSync(path)) unlinkSync(path)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** Persist structured chat messages for seamless continuation in `AgentChatPane`. */
+  saveChatMessages(historyId: string, messages: readonly AgentChatMessage[]): void {
+    this.ensureLoaded()
+    const session = this.sessions.find((s) => s.id === historyId)
+    if (!session) return
+    try {
+      mkdirSync(this.chatDir, { recursive: true })
+      const clean = sanitizeChatMessages(messages)
+      const serialized = JSON.stringify({ version: 1, messages: clean })
+      const target = this.chatPath(historyId)
+      const tmp = `${target}.${process.pid}.${randomUUID().slice(0, 6)}.tmp`
+      writeFileSync(tmp, serialized, 'utf8')
+      try {
+        renameSync(tmp, target)
+      } catch {
+        writeFileSync(target, serialized, 'utf8')
+        try {
+          if (existsSync(tmp)) unlinkSync(tmp)
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch (err) {
+      console.warn('[agent-history] failed to save chat messages:', err)
+    }
+  }
+
+  /**
+   * Load structured chat messages for a saved history session.
+   * Prefers the persisted Chat snapshot when present; otherwise reconstructs
+   * messages cleanly from the session's DevTerm/native JSONL entries.
+   */
+  loadChatMessages(historyId: string): AgentChatMessage[] {
+    this.syncNativeTranscripts()
+    const session = this.sessions.find((s) => s.id === historyId)
+    if (!session) return []
+    const path = this.chatPath(historyId)
+    if (existsSync(path)) {
+      try {
+        const raw = readFileSync(path, 'utf8')
+        const parsed = JSON.parse(raw) as { messages?: unknown }
+        if (Array.isArray(parsed?.messages) && parsed.messages.length > 0) {
+          return sanitizeChatMessages(parsed.messages as AgentChatMessage[])
+        }
+      } catch {
+        /* fall back to reconstructing from entries */
+      }
+    }
+    const detail = this.buildDetail(session)
+    return historyEntriesToChatMessages(detail.session, detail.entries)
   }
 
   private readLog(id: string): AgentHistoryEntry[] {
@@ -983,6 +1229,7 @@ export class AgentHistoryStore {
     if (s.entryCount > 0 || s.hasNativeTranscript) return
     this.sessions.splice(idx, 1)
     this.removeLogFile(historyId)
+    this.removeChatFile(historyId)
     this.saveIndex()
   }
 
@@ -1108,7 +1355,7 @@ export class AgentHistoryStore {
         }),
       kind: input.kind,
       sessionKind: input.sessionKind,
-      memoryKey: input.freshSession ? id : input.defaultMemoryKey,
+      memoryKey: input.defaultMemoryKey,
       nativeSessionId,
       origin: 'devterm',
       connectionId: input.connectionId,
@@ -1134,6 +1381,63 @@ export class AgentHistoryStore {
         : `Started new session "${session.title}" — history is being saved.`,
       isNewRecord: true
     }
+  }
+
+  /** Update session metadata (e.g. nativeSessionId learned mid-chat, model, cwd). */
+  updateSessionMeta(
+    historyId: string,
+    patch: {
+      nativeSessionId?: string
+      kind?: AgentKind
+      model?: string
+      cwd?: string
+      hostLabel?: string
+      connectionId?: string
+      lastLiveSessionId?: string
+      active?: boolean
+    }
+  ): AgentHistorySession | null {
+    this.ensureLoaded()
+    const session = this.sessions.find((s) => s.id === historyId)
+    if (!session) return null
+    let changed = false
+    if (patch.nativeSessionId && session.nativeSessionId !== patch.nativeSessionId) {
+      session.nativeSessionId = patch.nativeSessionId
+      changed = true
+    }
+    if (patch.kind && session.kind !== patch.kind) {
+      session.kind = patch.kind
+      changed = true
+    }
+    if (patch.model && session.model !== patch.model) {
+      session.model = patch.model
+      changed = true
+    }
+    if (patch.cwd && session.cwd !== patch.cwd) {
+      session.cwd = patch.cwd
+      changed = true
+    }
+    if (patch.hostLabel && session.hostLabel !== patch.hostLabel) {
+      session.hostLabel = patch.hostLabel
+      changed = true
+    }
+    if (patch.connectionId && session.connectionId !== patch.connectionId) {
+      session.connectionId = patch.connectionId
+      changed = true
+    }
+    if (patch.lastLiveSessionId && session.lastLiveSessionId !== patch.lastLiveSessionId) {
+      session.lastLiveSessionId = patch.lastLiveSessionId
+      changed = true
+    }
+    if (patch.active !== undefined && Boolean(session.active) !== patch.active) {
+      session.active = patch.active
+      changed = true
+    }
+    if (changed) {
+      session.updatedAt = Math.max(session.updatedAt, Date.now())
+      this.saveIndex()
+    }
+    return { ...session }
   }
 
   /** Append one event to a session's log and update metadata/summary. */
@@ -1210,12 +1514,19 @@ export class AgentHistoryStore {
   list(filter?: AgentHistoryFilter): AgentHistorySession[] {
     this.syncNativeTranscripts()
     const q = filter?.query?.trim().toLowerCase()
+    const hostQ = filter?.host?.trim().toLowerCase()
     return this.sessions
       .filter((s) => {
         if (filter?.kind && s.kind !== filter.kind) return false
         if (filter?.sessionKind && s.sessionKind !== filter.sessionKind) return false
         if (filter?.connectionId && s.connectionId !== filter.connectionId) return false
         if (filter?.cwd && s.cwd && s.cwd.toLowerCase() !== filter.cwd.toLowerCase()) return false
+        if (hostQ) {
+          const hostHay = [s.hostLabel, s.memoryKey, s.connectionId ?? '', s.sessionKind]
+            .join(' ')
+            .toLowerCase()
+          if (!hostHay.includes(hostQ)) return false
+        }
         if (q) {
           const hay = [s.title, s.hostLabel, s.cwd ?? '', s.preview ?? '', s.summary ?? '', s.kind]
             .join(' ')
@@ -1229,6 +1540,174 @@ export class AgentHistoryStore {
         return b.updatedAt - a.updatedAt
       })
       .map((s) => ({ ...s }))
+  }
+
+  /**
+   * Full-text search across saved agent session transcripts across ALL hosts
+   * (local workstation and every SSH host in history).
+   */
+  searchHistory(opts: {
+    query: string
+    host?: string
+    sessionKind?: 'local' | 'remote'
+    kind?: AgentKind
+    limit?: number
+  }): AgentHistorySearchHit[] {
+    const rawQ = opts.query.trim().toLowerCase()
+    if (!rawQ) return []
+    const terms = rawQ.split(/\s+/).filter(Boolean)
+    const maxHits = Math.max(1, Math.min(opts.limit ?? 20, 50))
+    const candidates = this.list({
+      host: opts.host,
+      sessionKind: opts.sessionKind,
+      kind: opts.kind
+    })
+    const hits: AgentHistorySearchHit[] = []
+
+    const matchesAll = (text: string): boolean => {
+      const lower = text.toLowerCase()
+      return terms.every((t) => lower.includes(t))
+    }
+
+    for (const s of candidates) {
+      if (hits.length >= maxHits) break
+      const detail = this.buildDetail(s)
+      let sessionMatched = 0
+      // Scan entries most-recent first so fresh findings rank ahead of stale ones.
+      for (let i = detail.entries.length - 1; i >= 0; i--) {
+        const e = detail.entries[i]
+        if (e.kind === 'system') continue
+        const hay = `${e.tool ?? ''} ${e.text}`
+        if (!matchesAll(hay)) continue
+        const normalized = e.text.replace(/\s+/g, ' ').trim()
+        const firstIdx = normalized.toLowerCase().indexOf(terms[0])
+        const start = Math.max(0, firstIdx - 80)
+        const slice = normalized.slice(start, start + 260)
+        const excerpt = `${start > 0 ? '…' : ''}${slice}${start + 260 < normalized.length ? '…' : ''}`
+        hits.push({
+          sessionId: s.id,
+          title: s.title,
+          hostLabel: s.hostLabel,
+          sessionKind: s.sessionKind,
+          cwd: s.cwd,
+          kind: s.kind,
+          updatedAt: s.updatedAt,
+          entryKind: e.kind,
+          tool: e.tool,
+          ts: e.ts,
+          excerpt
+        })
+        sessionMatched += 1
+        if (sessionMatched >= 3 || hits.length >= maxHits) break
+      }
+
+      if (sessionMatched === 0 && hits.length < maxHits) {
+        const metaHay = `${s.title} ${s.hostLabel} ${s.cwd ?? ''} ${s.summary ?? ''} ${s.preview ?? ''}`
+        if (matchesAll(metaHay)) {
+          hits.push({
+            sessionId: s.id,
+            title: s.title,
+            hostLabel: s.hostLabel,
+            sessionKind: s.sessionKind,
+            cwd: s.cwd,
+            kind: s.kind,
+            updatedAt: s.updatedAt,
+            entryKind: 'summary',
+            ts: s.updatedAt,
+            excerpt: clampText(s.summary || s.preview || s.title, 260)
+          })
+        }
+      }
+    }
+
+    return hits
+  }
+
+  /**
+   * Build a bounded cross-host digest of recent previous agent sessions across
+   * the current host AND all other hosts in DevTerm so every agent has
+   * immediate awareness of prior work done anywhere in the operator's fleet.
+   */
+  buildCrossHostContextBrief(opts?: {
+    excludeHistoryId?: string
+    currentHostKey?: string
+    currentHostLabel?: string
+    hasMcpHistoryTools?: boolean
+    toolPrefix?: string
+    maxChars?: number
+  }): string {
+    const all = this.list().filter(
+      (s) =>
+        s.id !== opts?.excludeHistoryId &&
+        (s.entryCount > 0 || Boolean(s.summary) || Boolean(s.preview) || Boolean(s.hasNativeTranscript))
+    )
+    if (all.length === 0) return ''
+
+    const maxChars = opts?.maxChars ?? MAX_CROSS_HOST_BRIEF_CHARS
+    const isSameHost = (s: AgentHistorySession): boolean => {
+      if (opts?.currentHostKey && s.memoryKey === opts.currentHostKey) return true
+      if (
+        opts?.currentHostLabel &&
+        s.hostLabel.toLowerCase() === opts.currentHostLabel.toLowerCase()
+      ) {
+        return true
+      }
+      return false
+    }
+
+    const sameHost = all.filter(isSameHost).slice(0, 6)
+    const otherHosts = all.filter((s) => !isSameHost(s)).slice(0, 12)
+    const prioritized = [...sameHost, ...otherHosts]
+    if (prioritized.length === 0) return ''
+
+    const prefix = opts?.toolPrefix ?? ''
+    const t = (name: string) => `\`${prefix}${name}\``
+    const lines: string[] = [
+      '## Previous Sessions Across All Hosts (DevTerm Memory)',
+      'Recent agent sessions recorded in DevTerm across this host and other hosts in the workspace.'
+    ]
+    if (opts?.hasMcpHistoryTools) {
+      lines.push(
+        `Use ${t('list_agent_sessions')}, ${t('search_agent_history')}, and ${t('read_agent_session')} to inspect full transcripts from any host whenever prior work, configs, or fixes may be relevant.`
+      )
+    }
+
+    let used = lines.join('\n').length
+    const formatRow = (s: AgentHistorySession): string => {
+      const when = new Date(s.updatedAt).toISOString().replace('T', ' ').slice(0, 16) + 'Z'
+      const where =
+        s.sessionKind === 'local'
+          ? `local${s.cwd ? ` (${s.cwd})` : ''}`
+          : `${s.hostLabel}${s.cwd ? ` (${s.cwd})` : ''}`
+      const note = clampText((s.summary || s.preview || '').replace(/\s+/g, ' '), 150)
+      return `- [\`${s.id}\`] **${where}** · ${s.kind} · ${when} — **${s.title}**${note ? `: ${note}` : ''}`
+    }
+
+    const appendGroup = (heading: string, items: AgentHistorySession[]) => {
+      if (items.length === 0) return
+      const groupRows: string[] = []
+      const headingBlock = `\n### ${heading}`
+      if (used + headingBlock.length + 1 > maxChars) return
+      used += headingBlock.length + 1
+      for (const s of items) {
+        const row = formatRow(s)
+        if (used + row.length + 1 > maxChars) break
+        groupRows.push(row)
+        used += row.length + 1
+      }
+      if (groupRows.length > 0) {
+        lines.push('', `### ${heading}`, ...groupRows)
+      }
+    }
+
+    if (sameHost.length > 0) {
+      appendGroup('Earlier on this host', sameHost)
+    }
+    if (otherHosts.length > 0) {
+      appendGroup('Sessions on other hosts', otherHosts)
+    }
+
+    return lines.length > 3 ? lines.join('\n') : ''
   }
 
   private buildDetail(session: AgentHistorySession): AgentHistoryDetail {
@@ -1301,6 +1780,7 @@ export class AgentHistoryStore {
     if (idx === -1) return false
     const [removed] = this.sessions.splice(idx, 1)
     this.removeLogFile(id)
+    this.removeChatFile(id)
     if (opts?.deleteNative && removed.nativeTranscriptPath) {
       try {
         if (existsSync(removed.nativeTranscriptPath)) unlinkSync(removed.nativeTranscriptPath)

@@ -38,19 +38,62 @@ export function formatRelativeTime(ts: number): string {
 }
 
 /**
+ * Continue any saved agent session directly inside a specific live pane
+ * (local or remote). Works seamlessly for both Chat mode (via `AgentChatPane`
+ * watching `agentLaunch`) and CLI mode (via `AgentTerminalPane`).
+ */
+export async function continueHistoryInSession(
+  targetSessionId: string,
+  entry: AgentHistorySession,
+  opts?: { executionMode?: AgentExecutionMode }
+): Promise<boolean> {
+  const sessionsState = useSessions.getState()
+  const target = sessionsState.sessions.find((s) => s.id === targetSessionId && !s.closed)
+  if (!target || target.kind === 'browser') return false
+
+  const nativeResumeId =
+    entry.origin && entry.origin !== 'devterm' ? entry.nativeSessionId : undefined
+  const launchPayload = {
+    prompt: '',
+    resumeHistoryId: entry.id,
+    executionMode: opts?.executionMode,
+    resumeNativeSessionId: nativeResumeId
+  }
+
+  useLayout.getState().setActiveGroup(target.groupId ?? DEFAULT_GROUP)
+  sessionsState.setActive(target.id)
+  focusTerminal(target.id)
+  sessionsState.setAgentLaunch(target.id, launchPayload)
+  if (target.agentUiMode) {
+    sessionsState.setAgentUi(target.id, {
+      kind: entry.kind,
+      executionMode: opts?.executionMode
+    })
+    sessionsState.bumpAgentRestart(target.id)
+  } else {
+    await setAgentUiMode(target.id, 'docked', { kind: entry.kind, title: target.title })
+  }
+  return true
+}
+
+/**
  * Reopen/resume a saved agent session inside a local or remote terminal pane.
- * - If its original live session is still open, focus it and dock the agent.
+ * - If its original live session is still open, focus it and dock/continue the agent.
  * - For local history, open a new local terminal in the saved cwd with
- *   `resumeHistoryId` set so AgentPane restores both native transcript and
- *   continuity memory.
+ *   `resumeHistoryId` set so AgentChatPane / AgentPane restores both messages
+ *   and continuity memory.
  * - For remote history linked to a saved SSH connection, reconnect and open
  *   the agent with `resumeHistoryId` (and optionally `executionMode: 'remote-native'`
  *   to resume a pre-existing remote CLI session directly on the host).
  */
 export async function resumeHistorySession(
   entry: AgentHistorySession,
-  opts?: { executionMode?: AgentExecutionMode }
+  opts?: { executionMode?: AgentExecutionMode; targetSessionId?: string }
 ): Promise<boolean> {
+  if (opts?.targetSessionId) {
+    return continueHistoryInSession(opts.targetSessionId, entry, opts)
+  }
+
   const sessionsState = useSessions.getState()
   const nativeResumeId =
     entry.origin && entry.origin !== 'devterm' ? entry.nativeSessionId : undefined
@@ -66,23 +109,22 @@ export async function resumeHistorySession(
     : undefined
 
   if (existing) {
-    useLayout.getState().setActiveGroup(existing.groupId ?? DEFAULT_GROUP)
-    sessionsState.setActive(existing.id)
-    focusTerminal(existing.id)
-    sessionsState.setAgentLaunch(existing.id, launchPayload)
-    if (existing.agentUiMode) {
-      sessionsState.setAgentUi(existing.id, {
-        kind: entry.kind,
-        executionMode: opts?.executionMode
-      })
-      sessionsState.bumpAgentRestart(existing.id)
-    } else {
-      await setAgentUiMode(existing.id, 'docked', { kind: entry.kind, title: existing.title })
-    }
-    return true
+    return continueHistoryInSession(existing.id, entry, opts)
   }
 
   if (entry.sessionKind === 'local') {
+    // Reuse an already-open local pane in the same folder when available,
+    // otherwise open a fresh local terminal in the saved cwd.
+    const activeLocal = sessionsState.sessions.find(
+      (s) =>
+        s.id === sessionsState.activeId &&
+        s.kind === 'local' &&
+        !s.closed &&
+        (!entry.cwd || !s.cwd || s.cwd.toLowerCase() === entry.cwd.toLowerCase())
+    )
+    if (activeLocal) {
+      return continueHistoryInSession(activeLocal.id, entry, opts)
+    }
     const sid = sessionsState.addLocal({
       cwd: entry.cwd,
       groupId: useLayout.getState().activeGroupId
@@ -105,20 +147,7 @@ export async function resumeHistorySession(
         entry.hostLabel.endsWith(`@${s.context.hostname}`))
   )
   if (hostMatch) {
-    useLayout.getState().setActiveGroup(hostMatch.groupId ?? DEFAULT_GROUP)
-    sessionsState.setActive(hostMatch.id)
-    focusTerminal(hostMatch.id)
-    sessionsState.setAgentLaunch(hostMatch.id, launchPayload)
-    if (hostMatch.agentUiMode) {
-      sessionsState.setAgentUi(hostMatch.id, {
-        kind: entry.kind,
-        executionMode: opts?.executionMode
-      })
-      sessionsState.bumpAgentRestart(hostMatch.id)
-    } else {
-      await setAgentUiMode(hostMatch.id, 'docked', { kind: entry.kind, title: hostMatch.title })
-    }
-    return true
+    return continueHistoryInSession(hostMatch.id, entry, opts)
   }
 
   // Remote: reopen via saved SSH connection profile when available.
@@ -141,7 +170,7 @@ export async function resumeHistorySession(
   }
 
   toast(
-    `Reconnect to "${entry.hostLabel}" first, then click Resume to restore this remote session.`,
+    `Reconnect to "${entry.hostLabel}" first (or open the session details and click "Continue here").`,
     'info'
   )
   return false

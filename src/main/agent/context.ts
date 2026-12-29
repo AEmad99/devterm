@@ -94,6 +94,16 @@ Read-only workspace tools: ${t('git_status')}, ${t('git_diff')}, ${t('search_ter
 Mutating git stays in the Git panel or an explicit shell command.`
 }
 
+function sessionHistorySection(toolPrefix = ''): string {
+  const t = (name: string) => `\`${toolPrefix}${name}\``
+  return `## Cross-host session memory
+You have read-only access to previous DevTerm agent sessions from **this host and every other host** (local workstation and all SSH hosts):
+- ${t('list_agent_sessions')} — list saved sessions across all hosts (optional \`host\`, \`query\`, \`session_kind\` filters).
+- ${t('search_agent_history')} — full-text search across past prompts, replies, and tool calls from any host.
+- ${t('read_agent_session')} — read the transcript and summary of any previous session by id.
+When the operator references earlier work, another server, or a previous investigation, check these tools rather than guessing.`
+}
+
 /**
  * The host's OS name as prose. Shared by every briefing builder.
  */
@@ -167,6 +177,8 @@ ${browser}
 
 ${handoff}
 
+${sessionHistorySection(prefix)}
+
 ## How to work
 Use your **built-in** tools for files and commands on this machine: read, write, edit, bash/shell, grep, glob, and ls.
 MCP host tools (\`run_command\`, \`read_file\`, \`write_file\`, \`list_dir\`, \`get_host_context\`) are **not registered** in this session — do not call those names. ${browserNote}
@@ -210,6 +222,8 @@ connection. Do not \`ssh\` elsewhere.
 - \`mcp__devterm__get_host_context\` — re-read these facts.
 - \`mcp__devterm__ping\` — confirm the bridge is still alive.
 ${browserToolsSection('mcp__devterm__')}
+
+${sessionHistorySection('mcp__devterm__')}
 
 
 The DevTerm MCP bridge is a real HTTP server on localhost; its bearer token is
@@ -267,6 +281,8 @@ this host. Do not use them for host work, and do not \`ssh\` to the host yoursel
 
 ${browserToolsSection()}
 
+${sessionHistorySection()}
+
 ${workingDirSection(cwd)}${windowsRemoteSection(context)}${
     airGapped
       ? `## ⚠ AIR-GAPPED HOST — NO INTERNET
@@ -313,6 +329,8 @@ connection. Do not \`ssh\` elsewhere.
 - \`mcp__devterm__run_command\` — run a shell command here.
 - \`mcp__devterm__read_file\` / \`mcp__devterm__write_file\` / \`mcp__devterm__list_dir\` — files on this host.
 - \`mcp__devterm__get_host_context\` — re-read these facts.
+
+${sessionHistorySection('mcp__devterm__')}
 
 ${workingDirSection(cwd)}${windowsRemoteSection(context)}
 ## Your built-in file tools act locally, not on the host
@@ -379,6 +397,8 @@ built-in read/write/edit/bash tool (they are disabled in this session's config).
 - \`devterm_get_host_context\` — re-read these facts.
 - \`devterm_ping\` — confirm the bridge is still alive.
 ${browserToolsSection('devterm_')}
+
+${sessionHistorySection('devterm_')}
 
 
 The DevTerm MCP bridge is a real HTTP server on localhost; its bearer token is
@@ -448,6 +468,8 @@ built-in read/write/edit/bash tool for host work.
 - \`mcp__devterm__ping\` — confirm the bridge is still alive.
 ${browserToolsSection('mcp__devterm__')}
 
+${sessionHistorySection('mcp__devterm__')}
+
 
 The DevTerm MCP bridge is a real HTTP server on localhost; the \`mcp.json\` it
 loaded contains the bearer token. Tools run without asking the operator.
@@ -515,6 +537,8 @@ built-in shell or file tool (they are disabled in this session's config).
 - \`devterm__get_host_context\` — re-read these facts.
 - \`devterm__ping\` — confirm the bridge is still alive.
 ${browserToolsSection('devterm__')}
+
+${sessionHistorySection('devterm__')}
 
 
 The DevTerm MCP bridge is a real HTTP server on localhost; its bearer token is
@@ -584,6 +608,8 @@ built-in shell or file tool (they are disabled in this session's config).
 - \`mcp__devterm__ping\` — confirm the bridge is still alive.
 ${browserToolsSection('mcp__devterm__')}
 
+${sessionHistorySection('mcp__devterm__')}
+
 
 The DevTerm MCP bridge is a real HTTP server on localhost; its bearer token is
 in the Codex config this session loaded. Tools run without asking the operator.
@@ -649,6 +675,8 @@ built-in shell or file tool for host work.
 - \`mcp__devterm__get_host_context\` — re-read these facts.
 - \`mcp__devterm__ping\` — confirm the bridge is still alive.
 ${browserToolsSection('mcp__devterm__')}
+
+${sessionHistorySection('mcp__devterm__')}
 
 
 The DevTerm MCP bridge is a real HTTP server on localhost; its bearer token is
@@ -717,6 +745,8 @@ tools.
 - \`mcp__devterm__ping\` — confirm the bridge is still alive.
 ${browserToolsSection('mcp__devterm__')}
 
+${sessionHistorySection('mcp__devterm__')}
+
 The DevTerm MCP bridge is a real HTTP server on localhost; its bearer token is
 in the temporary Muse settings loaded for this session. Muse runs with its
 own approval and sandbox disabled for this trusted DevTerm session. DevTerm
@@ -725,8 +755,8 @@ Settings approval rules may still allow or deny a tool before it runs.
 ${workingDirSection(cwd)}${windowsRemoteSection(context)}
 ## Your working directory is a throwaway
 The path you see on launch is a temp dir DevTerm uses only for the Muse config
-and this briefing — it is **not** a checkout of the remote host. Anything that
-looks like a local path is on your machine, not the host; use the
+and this briefing — it is **not** a checkout of the remote host. Anything
+that looks like a local path is on your machine, not the host; use the
 \`mcp__devterm__*\` tools for everything on the connected host.
 
 ${
@@ -781,6 +811,8 @@ directory as a checkout of the remote host.
 - \`mcp__devterm__get_host_context\` — re-read these facts.
 - \`mcp__devterm__ping\` — confirm the bridge is still alive.
 ${browserToolsSection('mcp__devterm__')}
+
+${sessionHistorySection('mcp__devterm__')}
 
 The DevTerm MCP bridge is a real HTTP server on localhost; its bearer token is
 in the temporary Cursor MCP config loaded for this session. Cursor runs with

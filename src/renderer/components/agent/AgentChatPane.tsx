@@ -45,6 +45,7 @@ import type {
   AgentChatState,
   AgentEffort,
   AgentExecutionMode,
+  AgentHistorySession,
   AgentKind,
   AgentSurfaceMode,
   WorkspaceFileEntry
@@ -60,7 +61,7 @@ import { useSessions } from '../../store/sessions'
 import { useSettings } from '../../store/settings'
 import { toast } from '../../store/toasts'
 import { agentKindLabel } from '../../lib/agent-ui'
-import { openAgentHistory } from '../../lib/agent-history-ui'
+import { formatRelativeTime, openAgentHistory } from '../../lib/agent-history-ui'
 import { applyChatEventBatch, splitMentions } from '../../lib/chat-timeline'
 import { attachChatImage, partitionImageFiles } from '../../lib/chat-images'
 import { attachChatFile, filesToPaste, folderNames } from '../../lib/chat-files'
@@ -241,12 +242,14 @@ export default function AgentChatPane({
     (s) => s.sessions.find((x) => x.id === sessionId)?.agentExecutionMode
   )
   const sessionTitle = useSessions((s) => s.sessions.find((x) => x.id === sessionId)?.title)
+  const pendingLaunch = useSessions((s) => s.sessions.find((x) => x.id === sessionId)?.agentLaunch)
   const isLocal = (sessionKindOverride ?? sessionKindFromStore ?? 'remote') === 'local'
   const prefs = useSettings((s) => s.agentPreferences)
   const setAgentPreferences = useSettings((s) => s.setAgentPreferences)
   const persistAgentKind = useSettings((s) => s.setAgentKind)
   const setAgentUi = useSessions((s) => s.setAgentUi)
   const setAgentTask = useSessions((s) => s.setAgentTask)
+  const setAgentHistoryId = useSessions((s) => s.setAgentHistoryId)
 
   const [selectedKind, setSelectedKind] = useState<AgentKind>(kind)
   const selectedKindRef = useRef<AgentKind>(selectedKind)
@@ -285,6 +288,9 @@ export default function AgentChatPane({
   const [selectedModel, setSelectedModel] = useState('')
   const [selectedEffort, setSelectedEffort] = useState('')
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
+  const [threadMenuOpen, setThreadMenuOpen] = useState(false)
+  const [recentThreads, setRecentThreads] = useState<AgentHistorySession[]>([])
+  const [loadingThreads, setLoadingThreads] = useState(false)
   const [showJumpBottom, setShowJumpBottom] = useState(false)
 
   const [draft, setDraft] = useState(() => savedDrafts.get(sessionId)?.text ?? '')
@@ -546,11 +552,83 @@ export default function AgentChatPane({
     })
   }, [sessionId])
 
-  // Consume one-time delegated/selection launch prompt when ChatPane mounts
+  const threadMenuRef = useRef<HTMLDivElement>(null)
+  const closeThreadMenu = useCallback(() => setThreadMenuOpen(false), [])
+  useDismiss(threadMenuRef, threadMenuOpen, closeThreadMenu)
+
+  // Mirror active chat history id to the session store for session-restore.
   useEffect(() => {
     if (!mirrorToStore) return
+    setAgentHistoryId(sessionId, chatState?.historyId)
+  }, [mirrorToStore, sessionId, chatState?.historyId, setAgentHistoryId])
+
+  const resumeChatById = useCallback(
+    async (
+      historyId: string,
+      opts?: { kind?: AgentKind; executionMode?: AgentExecutionMode }
+    ) => {
+      try {
+        const nextKind = opts?.kind ?? selectedKindRef.current
+        const nextMode = opts?.executionMode ?? execMode
+        const resumed = await window.devterm.agentChat.resume({
+          sessionId,
+          historyId,
+          sessionKind: isLocal ? 'local' : 'remote',
+          kind: nextKind,
+          executionMode: nextMode,
+          cwd,
+          preferences: useSettings.getState().agentPreferences
+        })
+        setLocalNotices([])
+        setQueue([])
+        setChatState(resumed)
+        selectedKindRef.current = resumed.kind
+        setSelectedKind(resumed.kind)
+        setExecMode(resumed.executionMode)
+        if (resumed.model !== undefined) setSelectedModel(resumed.model)
+        if (resumed.effort !== undefined) setSelectedEffort(resumed.effort)
+        if (mirrorToStore) {
+          setAgentUi(sessionId, {
+            kind: resumed.kind,
+            executionMode: runsOnlyOnHost(resumed.kind) ? undefined : resumed.executionMode
+          })
+          setAgentHistoryId(sessionId, resumed.historyId)
+        }
+        stickToBottomRef.current = true
+        setShowJumpBottom(false)
+        setThreadMenuOpen(false)
+        textareaRef.current?.focus()
+        return resumed
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Could not resume saved chat', 'err')
+        return null
+      }
+    },
+    [sessionId, isLocal, execMode, cwd, mirrorToStore, setAgentUi, setAgentHistoryId]
+  )
+
+  const toggleThreadMenu = useCallback(() => {
+    setThreadMenuOpen((open) => {
+      const next = !open
+      if (next) {
+        setLoadingThreads(true)
+        void window.devterm.agentHistory
+          .list()
+          .then((list) => setRecentThreads(list.slice(0, 14)))
+          .catch(() => setRecentThreads([]))
+          .finally(() => setLoadingThreads(false))
+      }
+      return next
+    })
+  }, [])
+
+  // Consume one-time resume / fresh / delegated / selection launch payloads
+  // both on initial mount and whenever Agent History clicks Resume on a live pane.
+  useEffect(() => {
+    if (!mirrorToStore || !pendingLaunch) return
     const launch = useSessions.getState().consumeAgentLaunch(sessionId)
-    if (!launch?.prompt) return
+    if (!launch) return
+
     if (launch.requestId) {
       window.devterm.agent.ackDelegate({
         requestId: launch.requestId,
@@ -558,21 +636,43 @@ export default function AgentChatPane({
         ok: true
       })
     }
-    void window.devterm.agentChat.send({
-      sessionId,
-      kind: selectedKind,
-      sessionKind: isLocal ? 'local' : 'remote',
-      executionMode: launch.executionMode ?? execMode,
-      cwd,
-      prompt: launch.prompt,
-      preferences: useSettings.getState().agentPreferences,
-      model: launch.model,
-      effort: launch.effort,
-      title: sessionTitle,
-      browserTools: useSettings.getState().agentPreferences.browserTools !== false
-    })
+
+    if (launch.freshSession) {
+      setLocalNotices([])
+      setQueue([])
+      window.devterm.agentChat.clear(sessionId)
+      setAgentHistoryId(sessionId, undefined)
+      return
+    }
+
+    void (async () => {
+      if (launch.resumeHistoryId) {
+        const live = useSessions.getState().sessions.find((x) => x.id === sessionId)
+        const targetKind = live?.agentKind ?? selectedKindRef.current
+        const resumed = await resumeChatById(launch.resumeHistoryId, {
+          kind: targetKind,
+          executionMode: launch.executionMode
+        })
+        if (!resumed) return
+      }
+      if (!launch.prompt) return
+      const nextState = await window.devterm.agentChat.send({
+        sessionId,
+        kind: selectedKindRef.current,
+        sessionKind: isLocal ? 'local' : 'remote',
+        executionMode: launch.executionMode ?? execMode,
+        cwd,
+        prompt: launch.prompt,
+        preferences: useSettings.getState().agentPreferences,
+        model: launch.model,
+        effort: launch.effort,
+        title: sessionTitle,
+        browserTools: useSettings.getState().agentPreferences.browserTools !== false
+      })
+      setChatState(nextState)
+    })()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId])
+  }, [sessionId, pendingLaunch])
 
   // Warm the workspace file index when opened or cwd changes
   const fetchFiles = useCallback(
@@ -1291,9 +1391,69 @@ export default function AgentChatPane({
           {hostClosed && <span className="agent-chat-down">Disconnected</span>}
           <span className="agent-chat-crumb">{folder}</span>
           <span className="agent-chat-crumb-sep">/</span>
-          <span className="agent-chat-thread" title={title}>
-            {title}
-          </span>
+          <div className="agent-chat-thread-wrap" ref={threadMenuRef}>
+            <button
+              type="button"
+              className={`agent-chat-thread-btn${threadMenuOpen ? ' is-open' : ''}`}
+              title={`${title} — click to switch or continue a previous chat`}
+              aria-haspopup="menu"
+              aria-expanded={threadMenuOpen}
+              disabled={running}
+              onClick={toggleThreadMenu}
+            >
+              <span className="agent-chat-thread">{title}</span>
+              <ChevronDown size={13} className="agent-chat-thread-caret" />
+            </button>
+            {threadMenuOpen && (
+              <div className="agent-chat-menu agent-chat-thread-menu is-start" role="menu">
+                <div className="agent-chat-thread-menu-head">
+                  <span>Continue a chat</span>
+                  <button
+                    type="button"
+                    className="agent-chat-thread-menu-all"
+                    onClick={() => {
+                      setThreadMenuOpen(false)
+                      openAgentHistory(chatState?.historyId)
+                    }}
+                  >
+                    All history
+                  </button>
+                </div>
+                {loadingThreads ? (
+                  <div className="agent-chat-thread-menu-empty">Loading chats…</div>
+                ) : recentThreads.length === 0 ? (
+                  <div className="agent-chat-thread-menu-empty">No saved chats yet.</div>
+                ) : (
+                  <div className="agent-chat-thread-menu-list">
+                    {recentThreads.map((s) => {
+                      const isCurrent = chatState?.historyId === s.id
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          role="menuitem"
+                          className={`agent-chat-menu-item${isCurrent ? ' is-active' : ''}`}
+                          onClick={() => void resumeChatById(s.id, { kind: s.kind })}
+                        >
+                          <span className="agent-chat-menu-icon">
+                            {s.sessionKind === 'local' ? <Laptop size={13} /> : <Server size={13} />}
+                          </span>
+                          <span className="agent-chat-menu-text">
+                            <span>{s.title}</span>
+                            <small>
+                              {s.sessionKind === 'local' ? 'local' : s.hostLabel} · {s.kind} ·{' '}
+                              {formatRelativeTime(s.updatedAt)}
+                            </small>
+                          </span>
+                          {isCurrent && <Check size={13} />}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
         <div className="agent-chat-header-actions">
           <div className="agent-chat-mode-seg" role="group" aria-label="Agent surface">

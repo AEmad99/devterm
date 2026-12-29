@@ -429,4 +429,169 @@ describe('AgentHistoryStore', () => {
       env.cleanup()
     }
   })
+
+  it('persists structured chat messages with secret redaction and reconstructs chat messages from CLI entries', () => {
+    const env = makeDirs()
+    try {
+      const store = new AgentHistoryStore({
+        baseDir: env.baseDir,
+        nativeSessionDir: env.nativeSessionDir
+      })
+      const chat = store.prepareLaunch({
+        liveSessionId: 'chat-1',
+        kind: 'claude',
+        sessionKind: 'local',
+        defaultMemoryKey: 'local-repo',
+        hostLabel: 'local',
+        cwd: '/srv/repo',
+        resumeSessions: false,
+        freshSession: true
+      })
+      store.saveChatMessages(chat.session.id, [
+        {
+          id: 'u1',
+          role: 'user',
+          createdAt: 1000,
+          kind: 'claude',
+          parts: [{ type: 'text', text: 'Check token=ghp_1234567890abcdefghij1234 in config' }],
+          status: 'done'
+        },
+        {
+          id: 'a1',
+          role: 'assistant',
+          createdAt: 2000,
+          completedAt: 2500,
+          kind: 'claude',
+          parts: [
+            { type: 'tool', callId: 't1', name: 'Read', summary: 'config.yml', status: 'completed' },
+            { type: 'text', text: 'Verified config.yml uses env var.' }
+          ],
+          status: 'done'
+        }
+      ])
+
+      const loaded = store.loadChatMessages(chat.session.id)
+      assert.equal(loaded.length, 2)
+      const uText = loaded[0].parts[0].type === 'text' ? loaded[0].parts[0].text : ''
+      assert.ok(!uText.includes('ghp_1234567890abcdefghij1234'))
+      assert.equal(loaded[1].parts[0].type, 'tool')
+
+      // CLI-only session (no chat snapshot) reconstructs into chat messages from JSONL entries.
+      const cli = store.prepareLaunch({
+        liveSessionId: 'cli-1',
+        kind: 'codex',
+        sessionKind: 'remote',
+        defaultMemoryKey: 'remote-web-01',
+        hostLabel: 'ubuntu@web-01',
+        resumeSessions: false,
+        freshSession: true
+      })
+      store.appendEntry(cli.session.id, {
+        kind: 'user_prompt',
+        role: 'user',
+        text: 'Restart nginx'
+      })
+      store.appendEntry(cli.session.id, {
+        kind: 'tool_call',
+        role: 'tool',
+        tool: 'run_command',
+        ok: true,
+        text: 'systemctl reload nginx'
+      })
+      store.appendEntry(cli.session.id, {
+        kind: 'assistant_message',
+        role: 'assistant',
+        text: 'Nginx reloaded cleanly.'
+      })
+      const reconstructed = store.loadChatMessages(cli.session.id)
+      assert.equal(reconstructed.length, 2)
+      assert.equal(reconstructed[0].role, 'user')
+      assert.equal(reconstructed[1].role, 'assistant')
+      assert.equal(reconstructed[1].parts[0].type, 'tool')
+      assert.equal(reconstructed[1].parts[1].type, 'text')
+    } finally {
+      env.cleanup()
+    }
+  })
+
+  it('searches transcripts across all hosts and builds cross-host context briefs', () => {
+    const env = makeDirs()
+    try {
+      const store = new AgentHistoryStore({
+        baseDir: env.baseDir,
+        nativeSessionDir: env.nativeSessionDir
+      })
+      const s1 = store.prepareLaunch({
+        liveSessionId: 'p1',
+        kind: 'claude',
+        sessionKind: 'remote',
+        defaultMemoryKey: 'remote-api-01',
+        hostLabel: 'deploy@api-01',
+        cwd: '/opt/api',
+        resumeSessions: false,
+        freshSession: true
+      })
+      store.appendEntry(s1.session.id, {
+        kind: 'user_prompt',
+        role: 'user',
+        text: 'Fix Redis OOM eviction policy'
+      })
+      store.appendEntry(s1.session.id, {
+        kind: 'assistant_message',
+        role: 'assistant',
+        text: 'Set maxmemory-policy allkeys-lru in /etc/redis/redis.conf.'
+      })
+      store.markInactive(s1.session.id)
+
+      const s2 = store.prepareLaunch({
+        liveSessionId: 'p2',
+        kind: 'devterm',
+        sessionKind: 'remote',
+        defaultMemoryKey: 'remote-worker-02',
+        hostLabel: 'deploy@worker-02',
+        cwd: '/opt/worker',
+        resumeSessions: false,
+        freshSession: true
+      })
+      store.appendEntry(s2.session.id, {
+        kind: 'user_prompt',
+        role: 'user',
+        text: 'Inspect worker queue backoff'
+      })
+      store.appendEntry(s2.session.id, {
+        kind: 'assistant_message',
+        role: 'assistant',
+        text: 'Worker queue stabilized once Redis stopped evicting lock keys.'
+      })
+      store.markInactive(s2.session.id)
+
+      // Host filter on list()
+      assert.equal(store.list({ host: 'api-01' }).length, 1)
+      assert.equal(store.list({ host: 'worker-02' }).length, 1)
+
+      // Full-text cross-host search
+      const hits = store.searchHistory({ query: 'allkeys-lru redis' })
+      assert.equal(hits.length, 1)
+      assert.equal(hits[0].sessionId, s1.session.id)
+      assert.equal(hits[0].hostLabel, 'deploy@api-01')
+
+      // Cross-host context brief for a new session on worker-02 excludes active id,
+      // separates same-host from other hosts, and references MCP history tools.
+      const brief = store.buildCrossHostContextBrief({
+        excludeHistoryId: 'current-active',
+        currentHostKey: 'remote-worker-02',
+        currentHostLabel: 'deploy@worker-02',
+        hasMcpHistoryTools: true,
+        toolPrefix: 'mcp__devterm__'
+      })
+      assert.match(brief, /Previous Sessions Across All Hosts/)
+      assert.match(brief, /Earlier on this host/)
+      assert.match(brief, /Sessions on other hosts/)
+      assert.match(brief, /deploy@api-01/)
+      assert.match(brief, /deploy@worker-02/)
+      assert.match(brief, /mcp__devterm__search_agent_history/)
+    } finally {
+      env.cleanup()
+    }
+  })
 })

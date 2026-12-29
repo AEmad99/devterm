@@ -77,4 +77,16 @@ describe('agent briefings', () => {
     assert.match(md, /handoff tools are disabled/i)
     assert.doesNotMatch(md, /agent_delegate/)
   })
+
+  it('documents cross-host session memory tools in both local and remote briefings', () => {
+    const localMd = buildLocalNativeMd(local, { toolPrefix: localBrowserToolPrefix('opencode') })
+    assert.match(localMd, /devterm_list_agent_sessions/)
+    assert.match(localMd, /devterm_search_agent_history/)
+    assert.match(localMd, /devterm_read_agent_session/)
+
+    const remoteMd = buildAgentsMd(remote, false, '/srv/app')
+    assert.match(remoteMd, /mcp__devterm__list_agent_sessions/)
+    assert.match(remoteMd, /mcp__devterm__search_agent_history/)
+    assert.match(remoteMd, /mcp__devterm__read_agent_session/)
+  })
 })

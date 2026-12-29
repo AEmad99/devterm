@@ -10,6 +10,7 @@ import { registerBrowserTools, type BrowserToolsDeps } from './tools-browser'
 import { registerAgentHandoffTools, type AgentHandoffDeps } from './tools-agent'
 import { registerPreviewTools } from './tools-preview'
 import { registerWorkspaceTools } from './tools-workspace'
+import { registerHistoryTools, type HistoryToolsDeps } from './tools-history'
 import type { HostBackend } from '../agent/host-backend'
 import {
   isWindowsRemotePath,
@@ -56,6 +57,8 @@ export interface ToolDeps {
   hostTools?: boolean
   /** Local-only visible-agent handoff callbacks. Never registered remotely. */
   agentHandoff?: AgentHandoffDeps
+  /** Cross-host agent session history lookup (read-only; registered locally and remotely). */
+  history?: HistoryToolsDeps
 }
 
 // Cluster ops (helm install, oc apply + rollout, image pulls) routinely run well
@@ -169,6 +172,7 @@ export function registerTools(mcp: McpServer, deps: ToolDeps): void {
     registerBrowserTools(mcp, deps)
     registerPreviewTools(mcp, deps)
     registerWorkspaceTools(mcp, deps)
+    registerHistoryTools(mcp, deps)
     return
   }
   const { host, sessionId, getContext, hostDown, airGapped, policy, confirm, getCwd } = deps
@@ -427,4 +431,5 @@ export function registerTools(mcp: McpServer, deps: ToolDeps): void {
   registerBrowserTools(mcp, deps)
   registerPreviewTools(mcp, deps)
   registerWorkspaceTools(mcp, deps)
+  registerHistoryTools(mcp, deps)
 }

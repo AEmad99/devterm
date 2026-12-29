@@ -247,7 +247,8 @@ export function captureSessionRestoreSnapshot(
         liveSessionId: s.kind === 'local' || s.kind === 'remote' ? s.id : undefined,
         // Relaunch the agent when it was alive at snapshot time.
         agentKind: s.agentUiMode ? s.agentKind : undefined,
-        agentUiMode: s.agentUiMode
+        agentUiMode: s.agentUiMode,
+        agentHistoryId: s.agentUiMode ? s.agentHistoryId : undefined
       }
     })
 
@@ -378,6 +379,12 @@ async function restoreGroupExtras(record: LazyRestoreGroup, snap: SessionRestore
     if (!sid || !live || live.closed || live.deferredRemote) continue
     restoredAgentItems.add(it.id)
     try {
+      if (it.agentHistoryId) {
+        useSessions.getState().setAgentLaunch(sid, {
+          prompt: '',
+          resumeHistoryId: it.agentHistoryId
+        })
+      }
       // A floating-window IPC must not hold startup hydration forever. The
       // agent may still finish opening in the background; restore itself is
       // best-effort and moves on after this bounded wait.

@@ -79,6 +79,7 @@ export default function AgentHistoryPanel({
   const activeSessionId = useSessions((s) => s.activeId)
 
   const [sessions, setSessions] = useState<AgentHistorySession[]>([])
+  const [hostFilter, setHostFilter] = useState<string>('')
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [scanningRemote, setScanningRemote] = useState(false)
@@ -95,13 +96,35 @@ export default function AgentHistoryPanel({
   const [resumingId, setResumingId] = useState<string | null>(null)
   const autoScannedRef = useRef<Set<string>>(new Set())
 
+  const connectedRemotes = useMemo(
+    () => liveSessions.filter((s) => s.kind === 'remote' && !s.closed && s.context),
+    [liveSessions]
+  )
+
   const activeRemote = useMemo(() => {
+    const active = connectedRemotes.find((s) => s.id === activeSessionId)
+    return active ?? connectedRemotes[0]
+  }, [connectedRemotes, activeSessionId])
+
+  const activeTerminal = useMemo(() => {
     const active = liveSessions.find(
-      (s) => s.id === activeSessionId && s.kind === 'remote' && !s.closed && s.context
+      (s) => s.id === activeSessionId && !s.closed && s.kind !== 'browser'
     )
-    if (active) return active
-    return liveSessions.find((s) => s.kind === 'remote' && !s.closed && s.context)
+    return active ?? liveSessions.find((s) => !s.closed && s.kind !== 'browser')
   }, [liveSessions, activeSessionId])
+
+  const hostOptions = useMemo(() => {
+    const seen = new Set<string>()
+    for (const s of sessions) {
+      if (s.hostLabel) seen.add(s.hostLabel)
+    }
+    return [...seen].sort((a, b) => (a === 'local' ? -1 : b === 'local' ? 1 : a.localeCompare(b)))
+  }, [sessions])
+
+  const filteredSessions = useMemo(() => {
+    if (!hostFilter) return sessions
+    return sessions.filter((s) => s.hostLabel === hostFilter)
+  }, [sessions, hostFilter])
 
   const refreshList = useCallback(async () => {
     try {
@@ -187,13 +210,18 @@ export default function AgentHistoryPanel({
     void refreshList()
   }, [refreshList])
 
-  // Auto-scan the connected remote SSH host once per connection when the panel opens.
+  // Auto-scan every connected remote SSH host once per connection so sessions
+  // across all active hosts are indexed for browsing and cross-host context.
   useEffect(() => {
-    if (!activeRemote) return
-    if (autoScannedRef.current.has(activeRemote.id)) return
-    autoScannedRef.current.add(activeRemote.id)
-    void scanRemoteHost(activeRemote.id, true)
-  }, [activeRemote, scanRemoteHost])
+    const toScan = connectedRemotes.filter((r) => !autoScannedRef.current.has(r.id))
+    if (toScan.length === 0) return
+    for (const r of toScan) autoScannedRef.current.add(r.id)
+    void (async () => {
+      for (const r of toScan) {
+        await scanRemoteHost(r.id, true)
+      }
+    })()
+  }, [connectedRemotes, scanRemoteHost])
 
   useEffect(() => {
     if (!selectedId) {
@@ -215,15 +243,20 @@ export default function AgentHistoryPanel({
     return detail.entries.filter((e) => matchesEntryFilter(e, entryFilter))
   }, [detail, entryFilter])
 
-  const handleResume = async (entry: AgentHistorySession, executionMode?: AgentExecutionMode) => {
+  const handleResume = async (
+    entry: AgentHistorySession,
+    opts?: { executionMode?: AgentExecutionMode; targetSessionId?: string }
+  ) => {
     setResumingId(entry.id)
     try {
-      const ok = await resumeHistorySession(entry, executionMode ? { executionMode } : undefined)
+      const ok = await resumeHistorySession(entry, opts)
       if (ok) {
         toast(
-          executionMode === 'remote-native'
-            ? `Resuming "${entry.title}" on remote host`
-            : `Resuming "${entry.title}"`,
+          opts?.executionMode === 'remote-native'
+            ? `Continuing "${entry.title}" on remote host`
+            : opts?.targetSessionId
+              ? `Continuing "${entry.title}" in current pane`
+              : `Continuing "${entry.title}"`,
           'ok'
         )
       }
@@ -308,9 +341,20 @@ export default function AgentHistoryPanel({
               size="sm"
               busy={resumingId === s.id}
               title="Run this CLI natively on the remote host to continue its original transcript"
-              onClick={() => void handleResume(s, 'remote-native')}
+              onClick={() => void handleResume(s, { executionMode: 'remote-native' })}
             >
               On host
+            </Button>
+          )}
+          {activeTerminal && (
+            <Button
+              variant="ghost"
+              size="sm"
+              busy={resumingId === s.id}
+              title={`Continue this conversation inside the active pane (${activeTerminal.title})`}
+              onClick={() => void handleResume(s, { targetSessionId: activeTerminal.id })}
+            >
+              Continue here
             </Button>
           )}
           <Button
@@ -319,7 +363,7 @@ export default function AgentHistoryPanel({
             busy={resumingId === s.id}
             onClick={() => void handleResume(s)}
           >
-            Resume
+            Continue
           </Button>
           <button
             type="button"
@@ -548,28 +592,46 @@ export default function AgentHistoryPanel({
             role="tab"
             aria-selected={surface === tab}
             className={`chip${surface === tab ? ' active' : ''}`}
-            onClick={() => setSurface(tab)}
+            onClick={() => {
+              setSurface(tab)
+              setHostFilter('')
+            }}
           >
             {tab}
           </button>
         ))}
+        {hostOptions.length > 1 && (
+          <select
+            className="ah-host-select"
+            aria-label="Filter by host"
+            value={hostFilter}
+            onChange={(e) => setHostFilter(e.target.value)}
+          >
+            <option value="">All hosts ({hostOptions.length})</option>
+            {hostOptions.map((h) => (
+              <option key={h} value={h}>
+                {h}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
       <div className="ah-list-scroll">
         {loading ? (
           <div className="ah-empty">Loading saved sessions…</div>
-        ) : sessions.length === 0 ? (
+        ) : filteredSessions.length === 0 ? (
           <div className="ah-empty">
             <IconAgent size={20} />
             <div>No saved agent sessions yet.</div>
             <div className="ah-empty-hint">
               Start an agent in any terminal pane (or click Scan remote while connected via SSH) to
-              browse, inspect, and resume sessions here.
+              browse, inspect, and continue sessions here.
             </div>
           </div>
         ) : (
           <ul className="ah-session-list">
-            {sessions.map((s) => (
+            {filteredSessions.map((s) => (
               <li
                 key={s.id}
                 className={`ah-session-row${s.active ? ' is-live' : ''}`}
@@ -617,9 +679,9 @@ export default function AgentHistoryPanel({
                     size="sm"
                     busy={resumingId === s.id}
                     onClick={() => void handleResume(s)}
-                    title="Resume this session in a terminal pane"
+                    title="Continue this conversation in an agent pane"
                   >
-                    Resume
+                    Continue
                   </Button>
                   <button
                     type="button"

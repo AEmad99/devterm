@@ -648,6 +648,16 @@ export interface AgentChatSendOpts {
   inlineMentions?: boolean
 }
 
+export interface AgentChatResumeOpts {
+  sessionId: string
+  historyId: string
+  sessionKind: 'local' | 'remote'
+  kind?: AgentKind
+  executionMode?: AgentExecutionMode
+  cwd?: string
+  preferences?: AgentPreferences
+}
+
 export type AgentChatEvent =
   | { type: 'state'; state: AgentChatState }
   | { type: 'message'; message: AgentChatMessage }
@@ -985,6 +995,21 @@ export interface AgentHistoryFilter {
   sessionKind?: 'local' | 'remote'
   connectionId?: string
   cwd?: string
+  host?: string
+}
+
+export interface AgentHistorySearchHit {
+  sessionId: string
+  title: string
+  hostLabel: string
+  sessionKind: 'local' | 'remote'
+  cwd?: string
+  kind: AgentKind
+  updatedAt: number
+  entryKind: AgentHistoryEntryKind
+  tool?: string
+  ts: number
+  excerpt: string
 }
 
 /** Snapshot of a running agent session (attach UI without relaunching). */
@@ -1257,6 +1282,7 @@ export const IPC = {
 
   // Structured multi-agent chat pane + workspace @file mention search
   agentChatSend: 'agent-chat:send',
+  agentChatResume: 'agent-chat:resume',
   agentChatAbort: 'agent-chat:abort',
   agentChatState: 'agent-chat:state',
   agentChatClear: 'agent-chat:clear',
@@ -1653,6 +1679,7 @@ export interface DevTermApi {
   /** Structured multi-agent chat backend with workspace `@file` mention search. */
   agentChat: {
     send(opts: AgentChatSendOpts): Promise<AgentChatState>
+    resume(opts: AgentChatResumeOpts): Promise<AgentChatState>
     abort(sessionId: string): Promise<void>
     getState(sessionId: string): Promise<AgentChatState | null>
     clear(sessionId: string): void
@@ -2493,6 +2520,8 @@ export interface SessionRestoreItem {
   agentKind?: AgentKind
   /** Where the agent UI was placed (docked / floating / hidden). */
   agentUiMode?: AgentUiMode
+  /** Saved agent history id to continue on restore, if any. */
+  agentHistoryId?: string
 }
 
 /** An editor document captured for restore. Remote docs reference the item id. */

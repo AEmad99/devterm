@@ -5553,7 +5553,20 @@
 .ah-entry-filters {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 4px;
+}
+.ah-host-select {
+  margin-left: auto;
+  max-width: 150px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--fg);
+  font-size: 11px;
+  font-family: var(--font-ui);
 }
 .ah-list-scroll,
 .ah-transcript {

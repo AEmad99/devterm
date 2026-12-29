@@ -28,6 +28,8 @@ export interface RemoteNativeLaunchOptions {
   freshSession?: boolean
   resumeNativeSessionId?: string
   initialPrompt?: string
+  /** Optional cross-host / continuity context appended to system prompt where supported. */
+  appendSystemPrompt?: string
   /** The operator's own command and variables (`resolveRemoteStart`). */
   start?: { bin?: string; prefix: string[]; env: Record<string, string> }
 }
@@ -56,6 +58,7 @@ function resolveRemoteBinAndArgs(opts: RemoteNativeLaunchOptions): {
   const shouldContinue = Boolean(opts.resumeSessions && !opts.freshSession && !resumeId)
   const model = opts.model?.trim() || undefined
   const prompt = opts.initialPrompt?.trim() || undefined
+  const appendPrompt = opts.appendSystemPrompt?.trim() || undefined
 
   switch (opts.kind) {
     case 'devterm':
@@ -69,6 +72,9 @@ function resolveRemoteBinAndArgs(opts: RemoteNativeLaunchOptions): {
         args.push('--resume', resumeId)
       } else if (shouldContinue) {
         args.push('--continue')
+      }
+      if (appendPrompt && opts.os !== 'windows') {
+        args.push('--append-system-prompt', appendPrompt)
       }
       if (model) args.push('--model', model)
       if (prompt) args.push(prompt)

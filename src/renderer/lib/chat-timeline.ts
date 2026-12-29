@@ -25,6 +25,8 @@ export function applyChatEvent(
     return {
       ...prev,
       title: undefined,
+      historyId: undefined,
+      nativeSessionId: undefined,
       messages: [],
       running: false,
       pendingPermission: undefined,
